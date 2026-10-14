@@ -1,16 +1,57 @@
-# React + Vite
+# TrikeSecure frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React 19 + Vite 7 frontend for the commuter, driver, TODA president, and LGU dashboards. See the [project README](../README.md) for features, database setup, approval workflows, and backend configuration.
 
-Currently, two official plugins are available:
+## Run locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Use Node.js matching `^20.19.0 || >=22.12.0`. From the project root, install all dependencies and configure the database/backend as described in the project README:
 
-## React Compiler
+```powershell
+npm install
+npm run install:all
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Copy `client/.env.example` to `client/.env` if it does not exist, then start both processes from the project root:
 
-## Expanding the ESLint configuration
+```powershell
+npm run dev
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+The frontend opens at `http://localhost:5173`; the API runs at `http://localhost:5000`. Vite requires port 5173 to be free. On Windows, use `npm.cmd` if PowerShell blocks `npm.ps1`.
+
+## Commands
+
+Run these from `client/`:
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start Vite with hot reload. |
+| `npm run lint` | Run ESLint. |
+| `npm run build` | Build the frontend into `dist/`. |
+| `npm run preview` | Preview the built frontend; the backend must run separately. |
+
+## Environment
+
+| Variable | Purpose |
+| --- | --- |
+| `VITE_API_URL` | API base URL. The example uses `http://localhost:5000/api`; the code defaults to `/api`. |
+| `VITE_GEOAPIFY_REVERSE_KEY` | Browser key for the commuter view's direct reverse-geocoding request. |
+| `VITE_STADIA_API_KEY` | Optional key for dark map tiles. |
+
+Vite's development server proxies `/api` to `http://localhost:5000`. Its preview server does not have that proxy, so a build using `/api` needs a server that serves both the frontend and API, such as the Hostinger package. Alternatively, build with an explicit backend URL and configure its allowed frontend origin.
+
+Frontend environment values are visible in the browser. Use provider restrictions for browser keys and keep backend secrets out of `VITE_` variables. Restart Vite after local changes and rebuild to update production values. The backend's separate `GEOAPIFY_KEY` powers its geocoding proxies.
+
+## Source layout
+
+- `src/App.jsx`: selects the current view and renders the shared map.
+- `src/contexts/AppContext.jsx`: shared application state.
+- `src/pages/`: login, commuter, driver, and admin views.
+- `src/components/`: shared controls and role-specific tabs, onboarding forms, and tours.
+- `src/services/api.js`: API helpers used by the active dashboards.
+- `src/utils/`: license OCR, ride calculations, and translations.
+- `src/styles/`: shared and component styles.
+
+Maps use Leaflet/React Leaflet. QR scanning uses html5-qrcode; license OCR uses Tesseract.js; driver identity PDFs use jsPDF. Camera and location features require browser permission and localhost or HTTPS. Map tiles, geocoding, and routing require network access.
+
+For deployment, run `npm run package:hostinger` from the project root and follow [HOSTINGER_DEPLOY.md](../HOSTINGER_DEPLOY.md). That command builds with `VITE_API_URL=/api` and packages the frontend with the Express server.
