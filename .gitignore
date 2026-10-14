@@ -1,0 +1,9 @@
+node_modules/
+.env
+**/.env
+dist/
+dist-hostinger/
+
+.codex-tmp-ssh/
+.idea/
+tmp_ssh/
