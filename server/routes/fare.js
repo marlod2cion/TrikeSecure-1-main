@@ -7,7 +7,7 @@ const { requireAuth } = require('../auth/sessionAuth');
 router.get('/latest', requireAuth, async (req, res) => {
   try {
     const [rows] = await db.query(
-      'SELECT * FROM fare_settings ORDER BY effective_date DESC LIMIT 1'
+      'SELECT * FROM fare_settings ORDER BY effective_date DESC, id DESC LIMIT 1'
     );
     if (rows.length === 0) {
       return res.json({
@@ -60,7 +60,7 @@ router.get('/history', requireAuth, async (req, res) => {
               fs.effective_date, u.full_name AS set_by_name
        FROM fare_settings fs
        LEFT JOIN users u ON u.user_id = fs.set_by_admin_id
-       ORDER BY fs.effective_date DESC`
+       ORDER BY fs.effective_date DESC, fs.id DESC`
     );
     res.json(rows);
   } catch (error) {

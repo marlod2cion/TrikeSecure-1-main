@@ -190,7 +190,6 @@ export default function LocationSearchModal({ mode, onClose, onSelect, mapRef, t
   const accentColor = isFrom ? 'text-blue-600' : 'text-red-600';
   const ringColor   = isFrom ? 'focus:ring-blue-500/30 focus:border-blue-500' : 'focus:ring-red-500/30 focus:border-red-500';
   const dotColor    = isFrom ? 'bg-blue-600' : 'bg-red-600';
-  const dotBg       = isFrom ? 'bg-blue-100' : 'bg-red-100';
   const modeLabel   = isFrom
     ? (t?.('commuter-from') || 'From')
     : (t?.('commuter-going-to') || 'Going to');

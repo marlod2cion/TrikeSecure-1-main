@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { createElement, useEffect, useState, useMemo } from 'react';
 import {
   Star, Search, X, Loader2, ChevronLeft, ChevronRight,
   TrendingUp, TrendingDown, MessageSquareText, FileText,
@@ -245,11 +245,11 @@ export default function RatingsTab({ dm }) {
           { label: '5-Star Ratings',  value: dist[5],   color: '#22c55e', icon: TrendingUp },
           { label: 'With Feedback',   value: ratings.filter(r => r.feedback?.trim()).length, color: '#14b8a6', icon: MessageSquareText },
           { label: 'Drivers Rated',   value: driverList.length, color: '#6366f1', icon: FileText },
-        ].map(({ label, value, color, icon: Icon }) => (
+        ].map(({ label, value, color, icon }) => (
           <GlassCard key={label} dm={dm} className="p-5">
             <div className="mb-3 w-9 h-9 rounded-xl flex items-center justify-center"
               style={{ background: color + '18', border: `1px solid ${color}28` }}>
-              <Icon size={16} style={{ color }} />
+              {createElement(icon, { size: 16, style: { color } })}
             </div>
             <p className={`text-3xl font-black ${dm ? 'text-white' : 'text-gray-900'}`}>{value}</p>
             <p className={`text-[10px] font-bold uppercase tracking-wide mt-1 ${dm ? 'text-gray-500' : 'text-gray-400'}`}>{label}</p>

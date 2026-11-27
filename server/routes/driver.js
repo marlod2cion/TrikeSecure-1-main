@@ -1,10 +1,10 @@
 const express = require('express');
 const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
 const router = express.Router();
 const db = require('../db');
+const { documentUploadDir } = require('../config');
 const { requireAuth, requireRole } = require('../auth/sessionAuth');
 const {
   NASUGBU_BARANGAYS,
@@ -21,26 +21,22 @@ const {
 
 router.use(requireAuth, requireRole('driver'));
 
-const UPLOAD_ROOT = path.join(__dirname, '..', 'uploads');
-const DOCUMENT_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'driver-documents');
-const ALLOWED_UPLOAD_MIME_TYPES = new Set([
-  'application/pdf',
-  'image/jpeg',
-  'image/png',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+const uploadExtensions = new Map([
+  ['application/pdf', '.pdf'],
+  ['image/jpeg', '.jpg'],
+  ['image/png', '.png'],
+  ['application/msword', '.doc'],
+  ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.docx'],
 ]);
 
-fs.mkdirSync(DOCUMENT_UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(documentUploadDir, { recursive: true });
 
 const uploadStorage = multer.diskStorage({
   destination: (_req, _file, callback) => {
-    callback(null, DOCUMENT_UPLOAD_DIR);
+    callback(null, documentUploadDir);
   },
   filename: (_req, file, callback) => {
-    const extension = path.extname(file.originalname || '').toLowerCase();
-    const safeExtension = extension || '';
-    callback(null, `${Date.now()}-${crypto.randomUUID()}${safeExtension}`);
+    callback(null, Date.now() + '-' + crypto.randomUUID() + uploadExtensions.get(file.mimetype));
   },
 });
 
@@ -50,7 +46,7 @@ const upload = multer({
     fileSize: 12 * 1024 * 1024,
   },
   fileFilter: (_req, file, callback) => {
-    if (!ALLOWED_UPLOAD_MIME_TYPES.has(file.mimetype)) {
+    if (!uploadExtensions.has(file.mimetype)) {
       callback(new multer.MulterError('LIMIT_UNEXPECTED_FILE', file.fieldname));
       return;
     }
@@ -80,6 +76,16 @@ function handleUploadFields(fields) {
   return (req, res, next) => {
     upload.fields(fields)(req, res, (error) => {
       if (!error) {
+        res.once('finish', () => {
+          if (res.statusCode < 400) return;
+          for (const file of Object.values(req.files || {}).flat()) {
+            fs.unlink(file.path, (cleanupError) => {
+              if (cleanupError && cleanupError.code !== 'ENOENT') {
+                console.error('Unable to remove rejected upload:', cleanupError.code);
+              }
+            });
+          }
+        });
         return next();
       }
 
@@ -100,13 +106,14 @@ function handleUploadFields(fields) {
   };
 }
 
-function getUploadedDocumentValue(req, fieldName) {
+function getUploadedDocumentValue(req, fieldName, existingDocument) {
   const uploadedFile = req.files?.[fieldName]?.[0];
   if (uploadedFile) {
     return `/uploads/driver-documents/${uploadedFile.filename}`;
   }
 
-  return normalizeOptionalText(req.body[fieldName]);
+  const requestedDocument = normalizeOptionalText(req.body[fieldName]);
+  return requestedDocument === existingDocument ? existingDocument : null;
 }
 
 function isDuplicateKeyError(error) {
@@ -256,14 +263,10 @@ router.post('/membership-application', handleUploadFields([
   const licenseNumber = normalizeOptionalText(req.body.licenseNumber);
   const licenseExpiryDate = normalizeDateInput(req.body.licenseExpiryDate);
   const contactNumber = normalizeOptionalText(req.body.contactNumber);
-  const driverLicenseDocument = getUploadedDocumentValue(req, 'driverLicenseDocument');
-  const validIdDocument = getUploadedDocumentValue(req, 'validIdDocument');
 
   if (requireFields(res, [
     { value: todaId, message: 'Select an approved TODA first.' },
     { value: licenseNumber, message: 'Driver license number is required.' },
-    { value: driverLicenseDocument, message: 'Driver license document is required.' },
-    { value: validIdDocument, message: 'Valid ID document is required.' },
   ])) {
     return;
   }
@@ -283,6 +286,15 @@ router.post('/membership-application', handleUploadFields([
     }
 
     const dashboardState = await getDriverDashboardState(conn, req.session.userId);
+    const driverLicenseDocument = getUploadedDocumentValue(req, 'driverLicenseDocument', dashboardState.driverLicenseDocument);
+    const validIdDocument = getUploadedDocumentValue(req, 'validIdDocument', dashboardState.validIdDocument);
+    if (requireFields(res, [
+      { value: driverLicenseDocument, message: 'Driver license document is required.' },
+      { value: validIdDocument, message: 'Valid ID document is required.' },
+    ])) {
+      await conn.rollback();
+      return;
+    }
 
     if (dashboardState.ownedToda && ['pending', 'approved', 'inactive'].includes(dashboardState.ownedToda.status)) {
       await conn.rollback();
@@ -384,26 +396,16 @@ router.post('/toda-application', handleUploadFields([
   const todaName = normalizeOptionalText(req.body.todaName);
   const barangayCode = normalizeOptionalText(req.body.barangayCode);
   const routeDescription = normalizeOptionalText(req.body.routeDescription);
-  const letterOfIntentDocument = getUploadedDocumentValue(req, 'letterOfIntentDocument');
-  const officersListDocument = getUploadedDocumentValue(req, 'officersListDocument');
-  const barangayApprovalDocument = getUploadedDocumentValue(req, 'barangayApprovalDocument');
   const licenseNumber = normalizeOptionalText(req.body.licenseNumber);
   const licenseExpiryDate = normalizeDateInput(req.body.licenseExpiryDate);
   const contactNumber = normalizeOptionalText(req.body.contactNumber);
-  const driverLicenseDocument = getUploadedDocumentValue(req, 'driverLicenseDocument');
-  const validIdDocument = getUploadedDocumentValue(req, 'validIdDocument');
   const barangay = findNasugbuBarangayByCode(barangayCode);
 
   if (requireFields(res, [
     { value: todaName, message: 'TODA name is required.' },
     { value: barangay, message: 'Select a valid Nasugbu barangay.' },
     { value: routeDescription, message: 'Route description is required.' },
-    { value: letterOfIntentDocument, message: 'Letter of Intent is required.' },
-    { value: officersListDocument, message: 'Officers List is required.' },
-    { value: barangayApprovalDocument, message: 'Barangay Approval is required.' },
     { value: licenseNumber, message: 'Driver license number is required.' },
-    { value: driverLicenseDocument, message: 'Driver license document is required.' },
-    { value: validIdDocument, message: 'Valid ID document is required.' },
   ])) {
     return;
   }
@@ -418,6 +420,9 @@ router.post('/toda-application', handleUploadFields([
           toda_id AS todaId,
           toda_code AS todaCode,
           barangay,
+          letter_of_intent_document AS letterOfIntentDocument,
+          officers_list_document AS officersListDocument,
+          barangay_approval_document AS barangayApprovalDocument,
           status
         FROM todas
         WHERE president_user_id = ?
@@ -445,6 +450,22 @@ router.post('/toda-application', handleUploadFields([
     if (dashboardState.membershipStatus === 'pending') {
       await conn.rollback();
       return res.status(409).json({ message: 'Resolve the current TODA membership application before registering a TODA.' });
+    }
+
+    const letterOfIntentDocument = getUploadedDocumentValue(req, 'letterOfIntentDocument', existingToda?.letterOfIntentDocument);
+    const officersListDocument = getUploadedDocumentValue(req, 'officersListDocument', existingToda?.officersListDocument);
+    const barangayApprovalDocument = getUploadedDocumentValue(req, 'barangayApprovalDocument', existingToda?.barangayApprovalDocument);
+    const driverLicenseDocument = getUploadedDocumentValue(req, 'driverLicenseDocument', dashboardState.driverLicenseDocument);
+    const validIdDocument = getUploadedDocumentValue(req, 'validIdDocument', dashboardState.validIdDocument);
+    if (requireFields(res, [
+      { value: letterOfIntentDocument, message: 'Letter of Intent is required.' },
+      { value: officersListDocument, message: 'Officers List is required.' },
+      { value: barangayApprovalDocument, message: 'Barangay Approval is required.' },
+      { value: driverLicenseDocument, message: 'Driver license document is required.' },
+      { value: validIdDocument, message: 'Valid ID document is required.' },
+    ])) {
+      await conn.rollback();
+      return;
     }
 
     if (dashboardState.driverId) {
@@ -748,15 +769,9 @@ router.post('/franchise-application', handleUploadFields([
   const engineNumber = normalizeOptionalText(req.body.engineNumber);
   const chassisNumber = normalizeOptionalText(req.body.chassisNumber);
   const qrCodeValue = normalizeOptionalText(req.body.qrCodeValue);
-  const todaCertificateDocument = getUploadedDocumentValue(req, 'todaCertificateDocument');
-  const orCrDocument = getUploadedDocumentValue(req, 'orCrDocument');
-  const insuranceDocument = getUploadedDocumentValue(req, 'insuranceDocument');
 
   if (requireFields(res, [
     { value: plateNumber, message: 'Plate number is required.' },
-    { value: todaCertificateDocument, message: 'TODA certificate document is required.' },
-    { value: orCrDocument, message: 'OR/CR document is required.' },
-    { value: insuranceDocument, message: 'Insurance document is required.' },
   ])) {
     return;
   }
@@ -774,6 +789,18 @@ router.post('/franchise-application', handleUploadFields([
     if (dashboardState.membershipStatus !== 'approved' || !dashboardState.todaId) {
       await conn.rollback();
       return res.status(403).json({ message: 'Only approved TODA members can apply for a franchise.' });
+    }
+
+    const todaCertificateDocument = getUploadedDocumentValue(req, 'todaCertificateDocument', dashboardState.todaCertificateDocument);
+    const orCrDocument = getUploadedDocumentValue(req, 'orCrDocument', dashboardState.orCrDocument);
+    const insuranceDocument = getUploadedDocumentValue(req, 'insuranceDocument', dashboardState.insuranceDocument);
+    if (requireFields(res, [
+      { value: todaCertificateDocument, message: 'TODA certificate document is required.' },
+      { value: orCrDocument, message: 'OR/CR document is required.' },
+      { value: insuranceDocument, message: 'Insurance document is required.' },
+    ])) {
+      await conn.rollback();
+      return;
     }
 
     let tricycleId = dashboardState.tricycleId;

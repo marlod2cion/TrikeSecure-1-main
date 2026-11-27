@@ -985,6 +985,12 @@ body.dark-mode .v-route-line {
 .v-sos-overlay {
   position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
   z-index: 1000000;
   display: flex;
   flex-direction: column;
@@ -1035,51 +1041,26 @@ body.dark-mode .v-route-line {
   font-weight: 800;
 }
 
-.v-sos-slider-track {
-  position: relative;
-  width: min(320px, calc(100vw - 48px));
-  height: 64px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+.v-sos-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
 }
 
-.v-sos-slider-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: inherit;
-  background: rgba(255, 255, 255, 0.16);
-}
-
-.v-sos-slider-thumb {
-  position: absolute;
-  left: 4px;
-  top: 4px;
-  z-index: 2;
-  width: 56px;
-  height: 56px;
+.v-sos-action {
+  min-height: 48px;
+  padding: 0 22px;
   border-radius: 999px;
   background: #fff;
-  color: #b91c1c;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.2);
-  touch-action: none;
+  color: #991b1b;
+  font-weight: 800;
+  cursor: pointer;
 }
 
-.v-sos-slider-label {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: rgba(255, 255, 255, 0.9);
-  font-size: 13px;
-  font-weight: 1000;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.v-sos-action:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 4px;
 }
 
 .v-sos-status-container {
@@ -1114,6 +1095,13 @@ body.dark-mode .v-route-line {
 
 @keyframes v-sos-spin {
   to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v-sos-spinner,
+  .v-sos-fab-pulse {
+    animation: none;
+  }
 }
 
 /* ═══ Location field text (FROM / TO buttons) ═══ */

@@ -79,9 +79,12 @@ if (isProduction && dbPassword.trim() === '') {
 
 module.exports = {
   port: Number(process.env.PORT || (isProduction ? 3000 : 5000)),
+  host: process.env.HOST || undefined,
   nodeEnv: NODE_ENV,
   isProduction,
   clientOrigins,
+  documentUploadDir: path.resolve(process.env.DOCUMENT_UPLOAD_DIR || path.join(__dirname, 'uploads', 'driver-documents')),
+  clientBuildDir: path.resolve(process.env.CLIENT_BUILD_DIR || path.join(__dirname, 'public')),
   security: {
     sessionSecret,
     bcryptSaltRounds,

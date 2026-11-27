@@ -95,8 +95,9 @@ npm run dev
 - Frontend: `http://localhost:5173`
 - Backend: `http://localhost:5000`
 - Health endpoint: `http://localhost:5000/api/health`
+- Database readiness: `http://localhost:5000/api/ready`
 
-The health endpoint returns `status: "OK"` when the HTTP server is running; it does not verify database connectivity. Test sign in or another database-backed action as well.
+The server applies pending database migrations before listening. Use `/api/health` for HTTP liveness and `/api/ready` for database readiness. Readiness returns HTTP 503 when the database check fails.
 
 To run each process separately, use `npm run dev:server` and `npm run dev:client` in separate terminals. Vite uses port 5173 with `strictPort` enabled, so free that port if startup reports that it is occupied.
 
@@ -114,6 +115,7 @@ Use [server/.env.example](server/.env.example) as the backend configuration temp
 | `BCRYPT_SALT_ROUNDS` | Password hashing cost, from 10 to 15; defaults to 12. |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Database connection settings. Production requires a nonempty database password. |
 | `SESSION_TABLE` | MySQL session table; defaults to `user_sessions`. |
+| `DOCUMENT_UPLOAD_DIR` | Private directory for driver documents. Defaults to `server/uploads/driver-documents` locally. Set an absolute path to persistent storage in production. |
 | `GEOAPIFY_KEY` | Key for the server's Geoapify location search and reverse-geocoding proxies; add it when using those features. |
 
 Frontend variables belong in `client/.env` and are read at development startup or build time:
@@ -121,7 +123,6 @@ Frontend variables belong in `client/.env` and are read at development startup o
 | Frontend variable | Purpose |
 | --- | --- |
 | `VITE_API_URL` | API base URL. Defaults to `/api`; Vite proxies `/api` to the local backend. The Hostinger packaging script builds with `/api`. |
-| `VITE_GEOAPIFY_REVERSE_KEY` | Used by the commuter view's direct reverse-geocoding request. |
 | `VITE_STADIA_API_KEY` | Optional key used by the dark map tile layer. |
 
 Values prefixed with `VITE_` are included in browser code. Use browser-appropriate keys with provider restrictions, and keep database credentials and session secrets in the backend environment. Restart Vite after changing local environment values; rebuild to change a deployed frontend.
@@ -151,13 +152,14 @@ See [server/routes](server/routes) and [server/index.js](server/index.js) for me
 ```powershell
 npm run lint --prefix client
 npm run build --prefix client
+npm test --prefix server
 ```
 
 The frontend build is written to `client/dist`. `npm run preview --prefix client` previews that build; it does not start the backend or provide Vite's development API proxy. Supply a reachable API URL at build time or preview the packaged server for same-origin API requests.
 
-There is currently no automated backend test suite; `server`'s `npm test` script is a placeholder. Manually verify the role and approval flows when changing them.
+The [quality workflow](.github/workflows/quality.yml) creates a disposable MySQL database and synthetic accounts, then runs lint, the production build, API regression tests, and Selenium browser tests. Production deployment requires the same checks to pass. For local integration and browser tests, use a disposable database seeded with `npm run seed:hostinger-demo` and point `QA_ACCOUNTS_FILE` at the generated synthetic account file. Run `npm run test:e2e --prefix client` after building with `VITE_API_URL=/api`. Selenium runs Chrome headlessly and uses [Selenium Manager](https://www.selenium.dev/documentation/selenium_manager/) to find or download ChromeDriver. Set `CHROME_PATH` or `CHROMEDRIVER_PATH` to use a specific local executable.
 
-Map tiles, Geoapify search, OSRM routing, and fuel-price retrieval require external network access. Ride updates use polling, and driver location depends on browser location permission. Uploaded documents live under `server/uploads`; back them up alongside the database.
+Map tiles, Geoapify search, OSRM routing, and fuel-price retrieval require external network access. Ride updates use polling, and driver location depends on browser location permission. Document downloads require authorization. Back up the private document directory alongside the database and test restoring both in staging.
 
 ## Hostinger deployment and demo data
 

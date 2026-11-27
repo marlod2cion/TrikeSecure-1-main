@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { createElement, useEffect, useState, useMemo } from 'react';
 import {
   AlertTriangle, CheckCircle2, Clock, Car, Loader2,
   ChevronDown, Search, X, ChevronLeft, ChevronRight,
@@ -52,11 +52,11 @@ function Banner({ notice, dm }) {
   return <div className={`mb-5 rounded-2xl border px-4 py-3 text-sm font-bold ${tone}`}>{notice.message}</div>;
 }
 
-function Metric({ dm, label, value, icon: Icon, color }) {
+function Metric({ dm, label, value, icon, color }) {
   return (
     <GlassCard dm={dm} className="p-5">
       <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl" style={{ background: `${color}18`, border: `1px solid ${color}30` }}>
-        <Icon size={18} style={{ color }} />
+        {createElement(icon, { size: 18, style: { color } })}
       </div>
       <p className={`text-3xl font-black ${dm ? 'text-white' : 'text-gray-900'}`}>{value}</p>
       <p className={`text-[10px] font-bold uppercase tracking-wide mt-1 ${dm ? 'text-gray-500' : 'text-gray-400'}`}>{label}</p>
@@ -249,16 +249,20 @@ export default function ComplaintsTab({ dm }) {
   const [notice, setNotice]         = useState(null);
 
   async function loadData() {
-    setLoading(true);
-    const result = await getAdminComplaints();
-    if (Array.isArray(result)) {
+    try {
+      const result = await getAdminComplaints();
+      if (!Array.isArray(result)) throw new Error(result?.message);
       setComplaints(result);
-    } else {
-      setNotice({ type: 'error', message: result.message || 'Failed to load complaints.' });
+    } catch (error) {
+      setNotice({ type: 'error', message: error.message || 'Failed to load complaints.' });
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }
-  useEffect(() => { loadData(); }, []);
+  useEffect(() => {
+    const initialLoad = setTimeout(loadData, 0);
+    return () => clearTimeout(initialLoad);
+  }, []);
 
   async function handleResolve(complaintId) {
     setBusyId(complaintId);

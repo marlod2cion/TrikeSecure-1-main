@@ -7,6 +7,8 @@ const MySQLStoreFactory = require('express-mysql-session');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const config = require('./config');
+const db = require('./db');
+const { runMigrations } = require('./migrations');
 
 const authRoutes = require('./routes/auth');
 const adminRoutes = require('./routes/admin');
@@ -20,12 +22,10 @@ const profileRoutes = require('./routes/profile');
 const supportRoutes = require('./routes/support');
 const fareRoutes = require('./routes/fare');
 const ratingsRoutes = require('./routes/ratings');
+const documentRoutes = require('./routes/documents');
 
 const app = express();
 const MySQLStore = MySQLStoreFactory(session);
-const uploadsRoot = path.join(__dirname, 'uploads');
-
-fs.mkdirSync(uploadsRoot, { recursive: true });
 
 function isDevPrivateNetworkOrigin(origin) {
   try {
@@ -99,9 +99,14 @@ app.use(cors({
 }));
 app.use(helmet({
   crossOriginResourcePolicy: false,
+  contentSecurityPolicy: {
+    directives: {
+      imgSrc: ["'self'", 'data:', 'blob:', 'https://*.basemaps.cartocdn.com', 'https://tiles.stadiamaps.com'],
+      connectSrc: ["'self'", 'https://translate.googleapis.com'],
+    },
+  },
 }));
 app.use(express.json({ limit: '10kb' }));
-app.use('/uploads', express.static(uploadsRoot));
 
 if (
   (config.isProduction || process.env.ENABLE_API_RATE_LIMIT === 'true') &&
@@ -125,6 +130,7 @@ if (
     max: 60,             // 60 admin writes per minute per IP
     standardHeaders: true,
     legacyHeaders: false,
+    skip: (req) => ['GET', 'HEAD', 'OPTIONS'].includes(req.method),
     message: { message: 'Too many requests. Please slow down.' },
   });
   app.use('/api/admin', adminWriteLimiter);
@@ -146,6 +152,7 @@ app.use(session({
 }));
 
 // Routes
+app.use('/uploads/driver-documents', documentRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/driver', driverRoutes);
@@ -262,8 +269,18 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'OK', timestamp: new Date().toISOString() });
 });
 
+app.get('/api/ready', async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    await db.query({ sql: 'SELECT 1 FROM trikesecure_migrations LIMIT 1', timeout: 3000 });
+    return res.json({ status: 'ready' });
+  } catch {
+    return res.status(503).json({ status: 'unavailable' });
+  }
+});
+
 // The Hostinger package puts the built React app beside this server.
-const clientBuildRoot = path.join(__dirname, 'public');
+const clientBuildRoot = config.clientBuildDir;
 const clientIndex = path.join(clientBuildRoot, 'index.html');
 if (fs.existsSync(clientIndex)) {
   const clientHtml = fs.readFileSync(clientIndex);
@@ -281,6 +298,28 @@ if (fs.existsSync(clientIndex)) {
   });
 }
 
-app.listen(config.port, () => {
-  console.log(`Server running on port ${config.port}`);
-});
+async function start() {
+  await runMigrations();
+  return new Promise((resolve, reject) => {
+    const server = app.listen(config.port, config.host, () => resolve(server));
+    server.once('error', reject);
+  });
+}
+
+async function stop(server) {
+  if (server) {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+  await Promise.all([sessionStore.close(), db.end()]);
+}
+
+if (require.main === module) {
+  start().then((server) => {
+    console.log('Server running on port ' + server.address().port);
+  }).catch((error) => {
+    console.error('Unable to start TrikeSecure:', error.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { start, stop };

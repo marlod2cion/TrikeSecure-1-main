@@ -6,7 +6,7 @@ import LangToggle from '../components/LangToggle';
 import '../styles/LoginView.css';
 
 export default function AdminLogin() {
-  const { setView, setCurrentUser, darkMode, toggleDarkMode, t } = useApp();
+  const { setView, setCurrentUser, darkMode, toggleDarkMode } = useApp();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -43,7 +43,7 @@ export default function AdminLogin() {
       } else {
         setError(res.message || 'Login failed.');
       }
-    } catch (err) {
+    } catch {
       setError('Network error. Please try again.');
     } finally {
       setIsLoading(false);

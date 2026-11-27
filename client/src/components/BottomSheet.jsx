@@ -20,7 +20,7 @@ export default function BottomSheet({ id, children }) {
     sheetRef.current.style.transition = 'none';
     startTranslateRef.current = getCurrentTranslateY();
     e.currentTarget.setPointerCapture?.(e.pointerId);
-  }, []);
+  }, [getCurrentTranslateY]);
 
   const onPointerMove = useCallback((e) => {
     if (!draggingRef.current || !sheetRef.current) return;

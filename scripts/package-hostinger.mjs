@@ -39,7 +39,7 @@ try {
   for (const name of ['package.json', 'package-lock.json', 'index.js', 'config.js', 'db.js']) {
     fs.copyFileSync(path.join(serverRoot, name), path.join(staging, name));
   }
-  for (const name of ['auth', 'data', 'routes', 'services']) {
+  for (const name of ['auth', 'data', 'migrations', 'routes', 'services']) {
     fs.cpSync(path.join(serverRoot, name), path.join(staging, name), { recursive: true });
   }
   fs.cpSync(builtClient, path.join(staging, 'public'), { recursive: true });

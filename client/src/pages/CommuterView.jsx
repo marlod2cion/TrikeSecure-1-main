@@ -13,7 +13,8 @@ import BottomSheet from '../components/BottomSheet';
 import LocationSearchModal from '../components/commuter/LocationSearchModal';
 import CommuterOnboardingTour from '../components/commuter/CommuterOnboardingTour';
 import SOSButton from '../components/SOSButton';
-import { getDriverByQr, logout, bookRide, cancelRide, getActiveRide, getRideStatus, getProfile, updateProfile, updatePassword, searchDriversByBodyNumber, submitComplaint, getRideHistory, getComplaintHistory, getSOSHistory, submitRating, getFareSettings } from '../services/api';
+import { sosStatusLabels } from '../utils/sosStatus';
+import { API_URL, getDriverByQr, logout, bookRide, cancelRide, getActiveRide, getRideStatus, getProfile, updateProfile, updatePassword, searchDriversByBodyNumber, submitComplaint, getRideHistory, getComplaintHistory, getSOSHistory, submitRating, getFareSettings } from '../services/api';
 import {
   googleMapsDirectionsUrl,
   ridePoint,
@@ -662,7 +663,6 @@ export default function CommuterView({ mapRef }) {
   const [reportHistory, setReportHistory] = useState([]);
   const [sosHistory, setSosHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [profileData, setProfileData] = useState(null);
   const [profileForm, setProfileForm] = useState({ fullName: '', sex: '', weight: '', mobileNumber: '', email: '' });
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [passwordForm, setPasswordForm] = useState({ newPassword: '', confirmPassword: '' });
@@ -671,27 +671,27 @@ export default function CommuterView({ mapRef }) {
   const [passwordSaving, setPasswordSaving] = useState(false);
 
   // Privacy & Security (client-side persisted settings)
-  const [privacySettings, setPrivacySettings] = useState({
-    shareLiveLocation: true,
-    allowAdminContact: true,
-    emailSafetyTips: false,
-    biometricUnlock: false,
+  const [privacySettings, setPrivacySettings] = useState(() => {
+    const defaults = {
+      shareLiveLocation: true,
+      allowAdminContact: true,
+      emailSafetyTips: false,
+      biometricUnlock: false,
+    };
+    try {
+      const raw = localStorage.getItem('ts_privacy');
+      return raw ? { ...defaults, ...JSON.parse(raw) } : defaults;
+    } catch {
+      return defaults;
+    }
   });
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem('ts_privacy');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        setPrivacySettings((prev) => ({ ...prev, ...parsed }));
-      }
-    } catch (_) {}
-  }, []);
-
-  useEffect(() => {
-    try {
       localStorage.setItem('ts_privacy', JSON.stringify(privacySettings));
-    } catch (_) {}
+    } catch {
+      // Privacy settings still apply for this session when storage is unavailable.
+    }
   }, [privacySettings]);
 
   useEffect(() => {
@@ -746,11 +746,6 @@ export default function CommuterView({ mapRef }) {
       }
     };
   }, [plateSearchQuery]);
-
-  function handlePlateSelect(driver) {
-    setSelectedTricycle(driver);
-    setPlateSearchFocused(false);
-  }
 
   function confirmTricycle() {
     setIsModalClosing(true);
@@ -994,10 +989,8 @@ export default function CommuterView({ mapRef }) {
 
   async function reverseGeocode(lat, lng) {
     try {
-      const apiKey = import.meta.env.VITE_GEOAPIFY_REVERSE_KEY;
-      const res = await fetch(
-        `https://api.geoapify.com/v1/geocode/reverse?lat=${lat}&lon=${lng}&lang=en&apiKey=${apiKey}`
-      );
+      const query = new URLSearchParams({ lat, lon: lng, lang: 'en' });
+      const res = await fetch(API_URL + '/geocode/reverse?' + query);
       const data = await res.json();
       const props = data.features?.[0]?.properties;
       return props?.formatted
@@ -1277,7 +1270,6 @@ export default function CommuterView({ mapRef }) {
     try {
       const data = await getProfile();
       if (data?.user) {
-        setProfileData(data.user);
         setProfileForm({
           fullName: data.user.fullName || '',
           sex: data.user.sex || '',
@@ -2472,13 +2464,15 @@ export default function CommuterView({ mapRef }) {
                               alert.status === 'active' ? 'bg-red-100 text-red-700' :
                               alert.status === 'resolved' ? 'bg-emerald-100 text-emerald-700' :
                               'bg-gray-100 text-gray-600'
-                            }`}>{alert.status}</span>
+                            }`}>{sosStatusLabels[alert.workflowStatus] || alert.status}</span>
                           </div>
                           {alert.message && (
                             <p className={`text-sm ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>{alert.message}</p>
                           )}
                           <p className={`text-xs font-bold mt-2 ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>
-                            {t('commuter-location-label')} {Number(alert.latitude).toFixed(5)}, {Number(alert.longitude).toFixed(5)}
+                            {alert.hasLocation
+                              ? t('commuter-location-label') + ' ' + Number(alert.latitude).toFixed(5) + ', ' + Number(alert.longitude).toFixed(5)
+                              : 'GPS location unavailable'}
                           </p>
                         </div>
                       ))}

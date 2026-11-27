@@ -207,4 +207,5 @@ export function AppProvider({ children }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- The hook belongs to this provider.
 export const useApp = () => useContext(AppContext);

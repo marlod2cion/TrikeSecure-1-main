@@ -3,6 +3,12 @@ node_modules/
 **/.env
 dist/
 dist-hostinger/
+server/uploads/
+/*.sql
+/server/*.sql
+!/server/schema.sql
+*.sql.bak
+/client/test-results/
 
 .codex-tmp-ssh/
 .idea/

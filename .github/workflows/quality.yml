@@ -1,0 +1,64 @@
+name: Quality Checks
+
+on:
+  push:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: synthetic-qa-db-password
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_USER: root
+      DB_PASSWORD: synthetic-qa-db-password
+      DB_NAME: trikesec
+      SESSION_SECRET: synthetic-ci-trikesecure-session-secret
+      CLIENT_ORIGIN: http://127.0.0.1:5273
+      VITE_API_URL: /api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            server/package-lock.json
+      - run: npm ci --prefix server
+      - run: npm ci --prefix client
+      - run: npm run lint --prefix client
+      - run: npm run build --prefix client
+      - name: Seed disposable QA database
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          docker exec -i "$MYSQL_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --default-character-set=utf8mb4' < server/schema.sql
+          node scripts/create-hostinger-demo-seed.mjs
+          docker exec -i "$MYSQL_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --default-character-set=utf8mb4 trikesec' < dist-hostinger/trikesecure-demo-seed-*.sql
+          account_file=$(find "$GITHUB_WORKSPACE/dist-hostinger" -name 'trikesecure-demo-accounts-*.txt' -print -quit)
+          test -f "$account_file"
+          echo "QA_ACCOUNTS_FILE=$account_file" >> "$GITHUB_ENV"
+      - run: npm test --prefix server
+        env:
+          NODE_ENV: production
+      - name: Run Selenium browser tests
+        run: npm run test:e2e --prefix client

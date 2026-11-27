@@ -214,7 +214,7 @@ async function transitionAssignedDriverRide(req, res, options) {
   try {
     await conn.beginTransaction();
 
-    const driverContext = await getDriverAccessContext(conn, req.session.userId);
+    const driverContext = await lockDriverAccessContext(conn, req.session.userId);
     const accessMessage = getDriverAccessMessage(driverContext);
 
     if (accessMessage) {
@@ -254,6 +254,7 @@ async function transitionAssignedDriverRide(req, res, options) {
       [toStatus, requestId],
     );
 
+    let clearLocation = false;
     if (toStatus === 'completed') {
       // Only clear the in-memory driver location when this was the last active ride
       const [remaining] = await conn.query(
@@ -261,14 +262,13 @@ async function transitionAssignedDriverRide(req, res, options) {
          WHERE assigned_driver_id = ? AND status IN ('accepted', 'arrived', 'in_progress') AND request_id <> ?`,
         [driverContext.driverId, requestId],
       );
-      if (remaining[0].cnt === 0) {
-        driverLocations.delete(driverContext.driverId);
-      }
+      clearLocation = remaining[0].cnt === 0;
     }
 
     const ride = await getRideDetails(conn, requestId);
 
     await conn.commit();
+    if (clearLocation) driverLocations.delete(driverContext.driverId);
     return res.json({
       message: successMessage,
       requestId,
@@ -284,6 +284,12 @@ async function transitionAssignedDriverRide(req, res, options) {
   }
 }
 
+async function lockDriverAccessContext(conn, userId) {
+  // All operations that change a driver's occupied seats take this lock first.
+  await conn.execute('SELECT driver_id FROM drivers WHERE user_id = ? FOR UPDATE', [userId]);
+  return getDriverAccessContext(conn, userId);
+}
+
 // POST /api/rides/request - commuter creates a ride request
 router.post('/request', requireAuth, requireRole('commuter'), async (req, res) => {
   const pickup = typeof req.body.pickup === 'string' ? req.body.pickup.trim() : '';
@@ -297,8 +303,11 @@ router.post('/request', requireAuth, requireRole('commuter'), async (req, res) =
     return res.status(400).json({ message: 'Pickup location is required.' });
   }
 
+  const conn = await db.getConnection();
   try {
-    const [activeRows] = await db.query(
+    await conn.beginTransaction();
+    await conn.execute('SELECT user_id FROM users WHERE user_id = ? FOR UPDATE', [req.session.userId]);
+    const [activeRows] = await conn.query(
       `
         SELECT request_id
         FROM ride_requests
@@ -310,7 +319,8 @@ router.post('/request', requireAuth, requireRole('commuter'), async (req, res) =
     );
 
     if (activeRows.length > 0) {
-      const activeRide = await getRideDetails(db, activeRows[0].request_id);
+      const activeRide = await getRideDetails(conn, activeRows[0].request_id);
+      await conn.rollback();
       return res.status(409).json({
         message: 'You already have an active ride request.',
         ride: activeRide,
@@ -318,9 +328,9 @@ router.post('/request', requireAuth, requireRole('commuter'), async (req, res) =
     }
 
     let fareAmount = null;
-    if (pickupLat && pickupLng && dropoffLat && dropoffLng) {
+    if (isValidCoordinate(pickupLat, pickupLng) && isValidCoordinate(dropoffLat, dropoffLng)) {
       const distanceKm = calculateHaversineDistanceKm(pickupLat, pickupLng, dropoffLat, dropoffLng);
-      const [fareRows] = await db.query('SELECT * FROM fare_settings ORDER BY effective_date DESC LIMIT 1');
+      const [fareRows] = await conn.query('SELECT * FROM fare_settings ORDER BY effective_date DESC, id DESC LIMIT 1');
       if (fareRows.length > 0) {
         const { base_fare, base_distance_km, per_km_rate } = fareRows[0];
         let calc = Number(base_fare);
@@ -331,7 +341,7 @@ router.post('/request', requireAuth, requireRole('commuter'), async (req, res) =
       }
     }
 
-    const [result] = await db.query(
+    const [result] = await conn.query(
       `
         INSERT INTO ride_requests (
           commuter_id,
@@ -349,7 +359,8 @@ router.post('/request', requireAuth, requireRole('commuter'), async (req, res) =
       [req.session.userId, pickup, dropoff || '', pickupLat, pickupLng, dropoffLat, dropoffLng, fareAmount],
     );
 
-    const ride = await getRideDetails(db, result.insertId);
+    const ride = await getRideDetails(conn, result.insertId);
+    await conn.commit();
 
     return res.status(201).json({
       requestId: result.insertId,
@@ -358,8 +369,11 @@ router.post('/request', requireAuth, requireRole('commuter'), async (req, res) =
       message: 'Ride request created.',
     });
   } catch (error) {
+    await conn.rollback();
     console.error('Ride request error:', error);
     return res.status(500).json({ message: 'Server error.' });
+  } finally {
+    conn.release();
   }
 });
 
@@ -694,7 +708,7 @@ router.post('/:id/accept', requireAuth, requireRole('driver'), async (req, res) 
   try {
     await conn.beginTransaction();
 
-    const driverContext = await getDriverAccessContext(conn, req.session.userId);
+    const driverContext = await lockDriverAccessContext(conn, req.session.userId);
     const accessMessage = getDriverAccessMessage(driverContext);
 
     if (accessMessage) {

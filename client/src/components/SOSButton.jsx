@@ -1,271 +1,184 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { triggerSOS } from '../services/api';
+import { useState, useEffect, useRef, useCallback, useId } from 'react';
+import { getSosAlert, triggerSOS } from '../services/api';
+import { sosStatusLabels } from '../utils/sosStatus';
 
 const COUNTDOWN_SECONDS = 5;
-const CIRCLE_RADIUS = 54;
-const CIRCLE_CIRCUMFERENCE = 2 * Math.PI * CIRCLE_RADIUS;
+const RADIUS = 54;
+const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
+
+function createRequestKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+}
+
+function getLocation() {
+  return new Promise((resolve) => {
+    const noLocation = { latitude: null, longitude: null };
+    if (!navigator.geolocation) return resolve(noLocation);
+
+    const timeout = setTimeout(() => resolve(noLocation), 7000);
+    const finish = (location) => {
+      clearTimeout(timeout);
+      resolve(location);
+    };
+    try {
+      navigator.geolocation.getCurrentPosition(
+        ({ coords }) => finish({ latitude: coords.latitude, longitude: coords.longitude }),
+        () => finish(noLocation),
+        { enableHighAccuracy: true, timeout: 7000, maximumAge: 5000 },
+      );
+    } catch {
+      finish(noLocation);
+    }
+  });
+}
 
 export default function SOSButton({ rideId = null }) {
-  const [phase, setPhase] = useState('idle'); // idle | countdown | sending | sent | error
+  const [phase, setPhase] = useState('idle');
   const [secondsLeft, setSecondsLeft] = useState(COUNTDOWN_SECONDS);
-  const [sliderX, setSliderX] = useState(0);
-  const [sliderWidth, setSliderWidth] = useState(0);
+  const [receipt, setReceipt] = useState(null);
+  const countdown = useRef(null);
+  const modal = useRef(null);
+  const pendingRequest = useRef(null);
+  const titleId = useId();
 
-  const trackRef = useRef(null);
-  const dragging = useRef(false);
-  const startXRef = useRef(0);
-  const timerRef = useRef(null);
-  const countdownRef = useRef(null);
-
-  // Calculate the cancel threshold (thumb must travel ~80% of track)
-  const thumbSize = 56;
-  const cancelThreshold = sliderWidth > 0 ? sliderWidth - thumbSize - 8 : 200;
-
-  const resetAfter = useCallback((delay) => {
-    clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      setPhase('idle');
-      setSecondsLeft(COUNTDOWN_SECONDS);
-      setSliderX(0);
-    }, delay);
+  const showDialog = useCallback((dialog) => {
+    modal.current = dialog;
+    if (dialog && !dialog.open) dialog.showModal();
   }, []);
 
-  const fireAlert = useCallback(async () => {
-    clearInterval(countdownRef.current);
+  async function sendAlert() {
     setPhase('sending');
-
     try {
-      if (!navigator.geolocation?.getCurrentPosition) {
-        throw new Error('Geolocation unavailable');
+      if (!pendingRequest.current) {
+        const location = await getLocation();
+        pendingRequest.current = { ...location, rideId, requestKey: createRequestKey() };
       }
-
-      const position = await new Promise((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject, {
-          enableHighAccuracy: true,
-          timeout: 10000,
-          maximumAge: 5000,
-        });
-      });
-
-      const { latitude, longitude } = position.coords;
-      await triggerSOS(latitude, longitude, rideId, 'Emergency SOS activated');
+      const result = await triggerSOS(pendingRequest.current);
+      pendingRequest.current = null;
+      setReceipt(result);
       setPhase('sent');
-      resetAfter(4000);
-    } catch (err) {
-      console.error('SOS Error:', err);
-
-      try {
-        await triggerSOS(null, null, rideId, 'Emergency SOS activated - GPS unavailable');
-        setPhase('sent');
-        resetAfter(4000);
-      } catch {
-        setPhase('error');
-        resetAfter(3000);
-      }
+    } catch {
+      setPhase('error');
     }
-  }, [resetAfter, rideId]);
+  }
 
-  // Start the countdown
-  const startCountdown = useCallback(() => {
-    clearInterval(countdownRef.current);
-    clearTimeout(timerRef.current);
-    setPhase('countdown');
-    setSecondsLeft(COUNTDOWN_SECONDS);
-    setSliderX(0);
-
-    let remaining = COUNTDOWN_SECONDS;
-    countdownRef.current = setInterval(() => {
-      remaining -= 1;
-      setSecondsLeft(remaining);
-      if (remaining <= 0) {
-        clearInterval(countdownRef.current);
-        fireAlert();
-      }
-    }, 1000);
-  }, [fireAlert]);
-
-  // Cancel the countdown
-  const cancelCountdown = useCallback(() => {
-    clearInterval(countdownRef.current);
+  function closeAlert() {
+    clearInterval(countdown.current);
+    modal.current?.close();
     setPhase('idle');
+  }
+
+  function startCountdown() {
+    clearInterval(countdown.current);
+    const deadline = Date.now() + COUNTDOWN_SECONDS * 1000;
     setSecondsLeft(COUNTDOWN_SECONDS);
-    setSliderX(0);
-  }, []);
-
-  // Cleanup
-  useEffect(() => {
-    return () => {
-      clearInterval(countdownRef.current);
-      clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  // Measure slider track width
-  useEffect(() => {
-    if (phase === 'countdown' && trackRef.current) {
-      setSliderWidth(trackRef.current.offsetWidth);
-    }
-  }, [phase]);
-
-  // Touch handlers for swipe-to-cancel
-  const onTouchStart = (e) => {
-    dragging.current = true;
-    startXRef.current = e.touches[0].clientX - sliderX;
-  };
-
-  const onTouchMove = (e) => {
-    if (!dragging.current) return;
-    const x = Math.max(0, Math.min(e.touches[0].clientX - startXRef.current, cancelThreshold));
-    setSliderX(x);
-  };
-
-  const onTouchEnd = () => {
-    dragging.current = false;
-    if (sliderX >= cancelThreshold * 0.85) {
-      cancelCountdown();
-    } else {
-      setSliderX(0);
-    }
-  };
-
-  // Mouse handlers (for desktop testing)
-  const onMouseDown = (e) => {
-    dragging.current = true;
-    startXRef.current = e.clientX - sliderX;
-    e.preventDefault();
-  };
-
-  useEffect(() => {
-    const onMouseMove = (e) => {
-      if (!dragging.current) return;
-      const x = Math.max(0, Math.min(e.clientX - startXRef.current, cancelThreshold));
-      setSliderX(x);
-    };
-
-    const onMouseUp = () => {
-      if (!dragging.current) return;
-      dragging.current = false;
-      if (sliderX >= cancelThreshold * 0.85) {
-        cancelCountdown();
-      } else {
-        setSliderX(0);
+    setPhase('countdown');
+    countdown.current = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setSecondsLeft(remaining);
+      if (remaining === 0) {
+        clearInterval(countdown.current);
+        void sendAlert();
       }
-    };
+    }, 250);
+  }
 
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+  useEffect(() => () => clearInterval(countdown.current), []);
+
+  const pendingAlertId = phase === 'sent' && receipt?.workflowStatus !== 'resolved' ? receipt?.alertId : null;
+  useEffect(() => {
+    if (!pendingAlertId) return;
+    let cancelled = false;
+    let timer;
+    async function refreshStatus() {
+      try {
+        const next = await getSosAlert(pendingAlertId);
+        if (!cancelled && next.alertId === pendingAlertId) setReceipt(next);
+      } catch {
+        // Keep the last confirmed receipt while status is temporarily unavailable.
+      }
+      if (!cancelled) timer = setTimeout(refreshStatus, 5000);
+    }
+    timer = setTimeout(refreshStatus, 5000);
     return () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
+      cancelled = true;
+      clearTimeout(timer);
     };
-  }, [sliderX, cancelThreshold, cancelCountdown]);
+  }, [pendingAlertId]);
 
-  // Calculate ring progress
-  const progress = (COUNTDOWN_SECONDS - secondsLeft) / COUNTDOWN_SECONDS;
-  const dashOffset = CIRCLE_CIRCUMFERENCE * (1 - progress);
-
-  // ─── Floating SOS Button (idle state) ────────────────
-  if (phase === 'idle') {
-    return (
-      <button
-        className="v-sos-fab"
-        onClick={startCountdown}
-        aria-label="Emergency SOS"
-      >
+  return (
+    <>
+      <button type="button" className="v-sos-fab" onClick={startCountdown} aria-label="Emergency SOS">
         <span className="v-sos-fab-pulse" />
         <span className="v-sos-fab-text">SOS</span>
       </button>
-    );
-  }
-
-  // ─── Countdown / Sending / Sent overlay ──────────────
-  return (
-    <div className="v-sos-overlay">
-      {/* Countdown phase */}
-      {phase === 'countdown' && (
-        <>
-          <div className="v-sos-countdown-container">
-            {/* SVG ring */}
-            <svg className="v-sos-ring-svg" viewBox="0 0 120 120">
-              <circle
-                cx="60" cy="60" r={CIRCLE_RADIUS}
-                fill="none"
-                stroke="rgba(255,255,255,0.15)"
-                strokeWidth="6"
-              />
-              <circle
-                cx="60" cy="60" r={CIRCLE_RADIUS}
-                fill="none"
-                stroke="white"
-                strokeWidth="6"
-                strokeLinecap="round"
-                strokeDasharray={CIRCLE_CIRCUMFERENCE}
-                strokeDashoffset={dashOffset}
-                style={{ transition: 'stroke-dashoffset 1s linear', transform: 'rotate(-90deg)', transformOrigin: 'center' }}
-              />
-            </svg>
-            <span className="v-sos-countdown-number">{secondsLeft}</span>
-          </div>
-
-          <p className="v-sos-countdown-title">Emergency Alert</p>
-          <p className="v-sos-countdown-subtitle">
-            Sending SOS in {secondsLeft} second{secondsLeft !== 1 ? 's' : ''}...
-          </p>
-
-          {/* Swipe to cancel slider */}
-          <div className="v-sos-slider-track" ref={trackRef}>
-            <div
-              className="v-sos-slider-thumb"
-              style={{ transform: `translateX(${sliderX}px)` }}
-              onTouchStart={onTouchStart}
-              onTouchMove={onTouchMove}
-              onTouchEnd={onTouchEnd}
-              onMouseDown={onMouseDown}
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="9 18 15 12 9 6" />
-              </svg>
+      {phase !== 'idle' && (
+        <dialog
+          className="v-sos-overlay"
+          aria-labelledby={titleId}
+          ref={showDialog}
+          onCancel={(event) => {
+            event.preventDefault();
+            if (phase !== 'sending') closeAlert();
+          }}
+        >
+          {phase === 'countdown' && (
+            <>
+              <div className="v-sos-countdown-container" aria-hidden="true">
+                <svg className="v-sos-ring-svg" viewBox="0 0 120 120">
+                  <circle cx="60" cy="60" r={RADIUS} fill="none" stroke="rgba(255,255,255,0.2)" strokeWidth="6" />
+                  <circle
+                    cx="60" cy="60" r={RADIUS} fill="none" stroke="white" strokeWidth="6"
+                    strokeLinecap="round" strokeDasharray={CIRCUMFERENCE}
+                    strokeDashoffset={CIRCUMFERENCE * secondsLeft / COUNTDOWN_SECONDS} transform="rotate(-90 60 60)"
+                  />
+                </svg>
+                <span className="v-sos-countdown-number">{secondsLeft}</span>
+              </div>
+              <h2 className="v-sos-countdown-title" id={titleId}>Emergency SOS</h2>
+              <p className="v-sos-countdown-subtitle">Your alert will be submitted to the LGU after the countdown.</p>
+              <button type="button" className="v-sos-action" onClick={closeAlert}>Cancel SOS</button>
+            </>
+          )}
+          {phase === 'sending' && (
+            <div className="v-sos-status-container" role="status">
+              <div className="v-sos-spinner" aria-hidden="true" />
+              <h2 className="v-sos-countdown-title" id={titleId}>Submitting SOS</h2>
+              <p className="v-sos-countdown-subtitle">Checking for a location and waiting for confirmation.</p>
             </div>
-            <span className="v-sos-slider-label">Slide to Cancel</span>
-            {/* Fill behind thumb */}
-            <div
-              className="v-sos-slider-fill"
-              style={{ width: `${sliderX + thumbSize}px` }}
-            />
-          </div>
-        </>
+          )}
+          {phase === 'sent' && (
+            <>
+              <div className="v-sos-status-container" role="status">
+                <div className="v-sos-checkmark" aria-hidden="true">✓</div>
+                <h2 className="v-sos-countdown-title" id={titleId}>{sosStatusLabels[receipt.workflowStatus]}</h2>
+                <p className="v-sos-countdown-subtitle">
+                  Alert #{receipt.alertId}. {receipt.hasLocation ? 'GPS location included.' : 'GPS location unavailable.'}
+                  {receipt.workflowStatus === 'submitted' && ' Waiting for LGU acknowledgment.'}
+                </p>
+              </div>
+              <button type="button" className="v-sos-action" onClick={closeAlert}>Close</button>
+            </>
+          )}
+          {phase === 'error' && (
+            <>
+              <div className="v-sos-status-container" role="alert">
+                <div className="v-sos-error-icon" aria-hidden="true">!</div>
+                <h2 className="v-sos-countdown-title" id={titleId}>SOS submission unconfirmed</h2>
+                <p className="v-sos-countdown-subtitle">
+                  Try again. Call emergency services directly if you need immediate help.
+                </p>
+              </div>
+              <div className="v-sos-actions">
+                <button type="button" className="v-sos-action" onClick={sendAlert}>Retry SOS</button>
+                <button type="button" className="v-sos-action" onClick={closeAlert}>Close</button>
+              </div>
+            </>
+          )}
+        </dialog>
       )}
-
-      {/* Sending phase */}
-      {phase === 'sending' && (
-        <div className="v-sos-status-container">
-          <div className="v-sos-spinner" />
-          <p className="v-sos-countdown-title">Sending Alert...</p>
-          <p className="v-sos-countdown-subtitle">Grabbing your location</p>
-        </div>
-      )}
-
-      {/* Sent phase */}
-      {phase === 'sent' && (
-        <div className="v-sos-status-container">
-          <div className="v-sos-checkmark">
-            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M20 6 9 17l-5-5" />
-            </svg>
-          </div>
-          <p className="v-sos-countdown-title">Alert Sent!</p>
-          <p className="v-sos-countdown-subtitle">Emergency services have been notified with your location</p>
-        </div>
-      )}
-
-      {/* Error phase */}
-      {phase === 'error' && (
-        <div className="v-sos-status-container">
-          <div className="v-sos-error-icon">!</div>
-          <p className="v-sos-countdown-title">Failed to Send</p>
-          <p className="v-sos-countdown-subtitle">Please try again or call emergency services directly</p>
-        </div>
-      )}
-    </div>
+    </>
   );
 }

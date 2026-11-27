@@ -10,6 +10,7 @@ CREATE DATABASE IF NOT EXISTS trikesec;
 USE trikesec;
 
 SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS trikesecure_migrations;
 DROP TABLE IF EXISTS complaints;
 DROP TABLE IF EXISTS franchises;
 DROP TABLE IF EXISTS tricycles;

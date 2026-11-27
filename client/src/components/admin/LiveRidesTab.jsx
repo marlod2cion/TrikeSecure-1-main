@@ -72,16 +72,8 @@ function LiveMap({ rides, selectedId, onSelect, dm }) {
   // Init map once
   useEffect(() => {
     let map;
-    import('leaflet').then(L => {
+    import('../../utils/leafletIcons').then(({ default: L }) => {
       if (!containerRef.current || mapRef.current) return;
-
-      // Fix default icon paths
-      delete L.Icon.Default.prototype._getIconUrl;
-      L.Icon.Default.mergeOptions({
-        iconUrl:       'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
-        iconRetinaUrl:'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
-        shadowUrl:     'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
-      });
 
       map = L.map(containerRef.current, {
         center: [14.054, 120.645],
@@ -109,7 +101,7 @@ function LiveMap({ rides, selectedId, onSelect, dm }) {
   // Update markers when rides change
   useEffect(() => {
     if (!mapRef.current) return;
-    import('leaflet').then(L => {
+    import('../../utils/leafletIcons').then(({ default: L }) => {
       const map = mapRef.current;
       if (!map) return;
 
@@ -188,7 +180,6 @@ function LiveMap({ rides, selectedId, onSelect, dm }) {
 
   return (
     <div className="relative h-full w-full">
-      <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
       <div ref={containerRef} className="h-full w-full rounded-2xl overflow-hidden" />
     </div>
   );
@@ -280,9 +271,12 @@ export default function LiveRidesTab({ dm }) {
   }, []);
 
   useEffect(() => {
-    fetchRides(false);
+    const initial = setTimeout(() => fetchRides(false), 0);
     const interval = setInterval(() => fetchRides(true), POLL_MS);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
   }, [fetchRides]);
 
   const counts = {

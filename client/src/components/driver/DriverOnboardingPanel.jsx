@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createElement, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   Building2,
   Camera,
@@ -15,7 +15,6 @@ import {
   Users,
 } from 'lucide-react';
 import { getTodaCodePreview } from '../../services/api';
-import { parseLicenseOCR } from '../../utils/parseLicenseOCR';
 
 function chipClass(status) {
   const tone = String(status || 'unknown').toLowerCase();
@@ -38,12 +37,12 @@ function fieldClass() {
   return 'w-full rounded-2xl border border-gray-200 bg-white px-4 py-3 text-sm font-semibold text-gray-800 outline-none transition focus:border-red-300 focus:ring-2 focus:ring-red-100';
 }
 
-function SectionCard({ icon: Icon, title, subtitle, children }) {
+function SectionCard({ icon, title, subtitle, children }) {
   return (
     <div className="rounded-[28px] border border-white/60 bg-white/90 p-5 shadow-[0_16px_50px_rgba(15,23,42,0.08)] backdrop-blur">
       <div className="mb-4 flex items-start gap-3">
         <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-red-50">
-          <Icon size={20} className="text-red-500" />
+          {createElement(icon, { size: 20, className: 'text-red-500' })}
         </div>
         <div>
           <h3 className="text-base font-black text-gray-900">{title}</h3>
@@ -144,20 +143,25 @@ function FileField({ label, value, onChange, placeholder }) {
   );
 }
 
+function retainSelectedDocument(stored, current) {
+  return current instanceof File ? current : stored || current;
+}
+
+function useImagePreview(value) {
+  const hasPreview = value instanceof File && value.type.startsWith('image/');
+  const previewRef = useCallback((image) => {
+    if (!image || !hasPreview) return;
+    const url = URL.createObjectURL(value);
+    image.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [hasPreview, value]);
+  return { hasPreview, previewRef };
+}
+
 function DocumentField({ label, value, onChange, placeholder }) {
   const uploadId = `doc-upload-${useId().replace(/:/g, '')}`;
   const cameraId = `doc-camera-${useId().replace(/:/g, '')}`;
-  const [preview, setPreview] = useState(null);
-
-  useEffect(() => {
-    if (value && typeof value === 'object' && value instanceof File && value.type?.startsWith('image/')) {
-      const url = URL.createObjectURL(value);
-      setPreview(url);
-      return () => URL.revokeObjectURL(url);
-    }
-    setPreview(null);
-    return undefined;
-  }, [value]);
+  const { hasPreview, previewRef } = useImagePreview(value);
 
   function handleFile(event) {
     const file = event.target.files?.[0] || null;
@@ -189,10 +193,10 @@ function DocumentField({ label, value, onChange, placeholder }) {
           </span>
         </div>
 
-        {preview && (
+        {hasPreview && (
           <div className="border-t border-gray-100 px-3 py-2">
             <img
-              src={preview}
+              ref={previewRef}
               alt="Document preview"
               className="max-h-28 w-full rounded-xl object-contain"
             />
@@ -240,17 +244,7 @@ function ValidIdField({ label, value, onChange, placeholder }) {
   const uploadId = `vid-upload-${useId().replace(/:/g, '')}`;
   const cameraId = `vid-camera-${useId().replace(/:/g, '')}`;
   const [showList, setShowList] = useState(false);
-  const [preview, setPreview] = useState(null);
-
-  useEffect(() => {
-    if (value && typeof value === 'object' && value instanceof File && value.type?.startsWith('image/')) {
-      const url = URL.createObjectURL(value);
-      setPreview(url);
-      return () => URL.revokeObjectURL(url);
-    }
-    setPreview(null);
-    return undefined;
-  }, [value]);
+  const { hasPreview, previewRef } = useImagePreview(value);
 
   function handleFile(event) {
     const file = event.target.files?.[0] || null;
@@ -309,10 +303,10 @@ function ValidIdField({ label, value, onChange, placeholder }) {
           </div>
         )}
 
-        {preview && (
+        {hasPreview && (
           <div className="border-t border-gray-100 px-3 py-2">
             <img
-              src={preview}
+              ref={previewRef}
               alt="Valid ID preview"
               className="max-h-28 w-full rounded-xl object-contain"
             />
@@ -339,24 +333,14 @@ function ValidIdField({ label, value, onChange, placeholder }) {
   );
 }
 
-function OcrLicenseInput({ label, value, onChange, licenseNumber, licenseExpiry, onOcrResult, placeholder }) {
+function OcrLicenseInput({ label, value, onChange, onOcrResult, placeholder }) {
   const uploadId = `lic-upload-${useId().replace(/:/g, '')}`;
   const cameraId = `lic-camera-${useId().replace(/:/g, '')}`;
-  const [preview, setPreview] = useState(null);
+  const { hasPreview, previewRef } = useImagePreview(value);
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState(0);
   const [ocrDone, setOcrDone] = useState(false);
   const [ocrFailed, setOcrFailed] = useState(false);
-
-  useEffect(() => {
-    if (value && typeof value === 'object' && value instanceof File && value.type?.startsWith('image/')) {
-      const url = URL.createObjectURL(value);
-      setPreview(url);
-      return () => URL.revokeObjectURL(url);
-    }
-    setPreview(null);
-    return undefined;
-  }, [value]);
 
   async function handleFile(event) {
     const file = event.target.files?.[0] || null;
@@ -378,6 +362,7 @@ function OcrLicenseInput({ label, value, onChange, licenseNumber, licenseExpiry,
     setOcrFailed(false);
 
     try {
+      const { parseLicenseOCR } = await import('../../utils/parseLicenseOCR');
       const result = await parseLicenseOCR(file, setProgress);
 
       if (result.licenseNumber || result.expiryDate) {
@@ -452,10 +437,10 @@ function OcrLicenseInput({ label, value, onChange, licenseNumber, licenseExpiry,
           </div>
         )}
 
-        {preview && !scanning && (
+        {hasPreview && !scanning && (
           <div className="border-t border-gray-100 px-3 py-2">
             <img
-              src={preview}
+              ref={previewRef}
               alt="License preview"
               className="max-h-28 w-full rounded-xl object-contain"
             />
@@ -611,7 +596,7 @@ export default function DriverOnboardingPanel({
     driverLicenseDocument: '',
     validIdDocument: '',
   });
-  const [todaCodePreview, setTodaCodePreview] = useState('');
+  const [todaCodeResult, setTodaCodeResult] = useState(null);
 
   function generateQrCode() {
     const now = new Date();
@@ -680,107 +665,86 @@ export default function DriverOnboardingPanel({
   useEffect(() => {
     if (!driverProfile) return;
 
-    if (driverProfile.ownedToda) {
-      setPathMode('create');
-    }
+    let current = true;
+    queueMicrotask(() => {
+      if (!current) return;
+      if (driverProfile.ownedToda) {
+        setPathMode('create');
+      }
 
-    setMembershipForm((prev) => ({
-      todaId: driverProfile.todaId ? String(driverProfile.todaId) : prev.todaId,
-      // Prefer DB values; otherwise keep what OCR/user already filled (don't clear on profile refresh)
-      licenseNumber: driverProfile.licenseNumber || prev.licenseNumber,
-      licenseExpiryDate: driverProfile.licenseExpiryDate
-        ? String(driverProfile.licenseExpiryDate).slice(0, 10)
-        : prev.licenseExpiryDate,
-      contactNumber: driverProfile.contactNumber || prev.contactNumber,
-      driverLicenseDocument: driverProfile.driverLicenseDocument || prev.driverLicenseDocument,
-      validIdDocument: driverProfile.validIdDocument || prev.validIdDocument,
-    }));
+      setMembershipForm((prev) => ({
+        todaId: driverProfile.todaId ? String(driverProfile.todaId) : prev.todaId,
+        // Prefer DB values; otherwise keep what OCR/user already filled (don't clear on profile refresh)
+        licenseNumber: driverProfile.licenseNumber || prev.licenseNumber,
+        licenseExpiryDate: driverProfile.licenseExpiryDate
+          ? String(driverProfile.licenseExpiryDate).slice(0, 10)
+          : prev.licenseExpiryDate,
+        contactNumber: driverProfile.contactNumber || prev.contactNumber,
+        driverLicenseDocument: retainSelectedDocument(driverProfile.driverLicenseDocument, prev.driverLicenseDocument),
+        validIdDocument: retainSelectedDocument(driverProfile.validIdDocument, prev.validIdDocument),
+      }));
 
-    // Unlock fields that already have values from a previous submission
-    if (driverProfile.licenseNumber) {
-      setMembershipLicenseLocked(false);
-      setTodaLicenseLocked(false);
-    }
-    if (driverProfile.licenseExpiryDate) {
-      setMembershipExpiryLocked(false);
-      setTodaExpiryLocked(false);
-    }
+      // Unlock fields that already have values from a previous submission
+      if (driverProfile.licenseNumber) {
+        setMembershipLicenseLocked(false);
+        setTodaLicenseLocked(false);
+      }
+      if (driverProfile.licenseExpiryDate) {
+        setMembershipExpiryLocked(false);
+        setTodaExpiryLocked(false);
+      }
 
-    setTodaForm((prev) => ({
-      todaName: driverProfile.ownedToda?.todaName || prev.todaName,
-      barangayCode: findBarangayCodeByName(nasugbuBarangays, driverProfile.ownedToda?.barangay) || prev.barangayCode,
-      routeDescription: driverProfile.ownedToda?.routeDescription || prev.routeDescription,
-      letterOfIntentDocument: driverProfile.ownedToda?.letterOfIntentDocument || prev.letterOfIntentDocument,
-      officersListDocument: driverProfile.ownedToda?.officersListDocument || prev.officersListDocument,
-      barangayApprovalDocument: driverProfile.ownedToda?.barangayApprovalDocument || prev.barangayApprovalDocument,
-      // Same as membership: preserve OCR/user values when DB doesn't have them yet
-      licenseNumber: driverProfile.licenseNumber || prev.licenseNumber,
-      licenseExpiryDate: driverProfile.licenseExpiryDate
-        ? String(driverProfile.licenseExpiryDate).slice(0, 10)
-        : prev.licenseExpiryDate,
-      contactNumber: driverProfile.contactNumber || prev.contactNumber,
-      driverLicenseDocument: driverProfile.driverLicenseDocument || prev.driverLicenseDocument,
-      validIdDocument: driverProfile.validIdDocument || prev.validIdDocument,
-    }));
+      setTodaForm((prev) => ({
+        todaName: driverProfile.ownedToda?.todaName || prev.todaName,
+        barangayCode: findBarangayCodeByName(nasugbuBarangays, driverProfile.ownedToda?.barangay) || prev.barangayCode,
+        routeDescription: driverProfile.ownedToda?.routeDescription || prev.routeDescription,
+        letterOfIntentDocument: retainSelectedDocument(driverProfile.ownedToda?.letterOfIntentDocument, prev.letterOfIntentDocument),
+        officersListDocument: retainSelectedDocument(driverProfile.ownedToda?.officersListDocument, prev.officersListDocument),
+        barangayApprovalDocument: retainSelectedDocument(driverProfile.ownedToda?.barangayApprovalDocument, prev.barangayApprovalDocument),
+        // Same as membership: preserve OCR/user values when DB doesn't have them yet
+        licenseNumber: driverProfile.licenseNumber || prev.licenseNumber,
+        licenseExpiryDate: driverProfile.licenseExpiryDate
+          ? String(driverProfile.licenseExpiryDate).slice(0, 10)
+          : prev.licenseExpiryDate,
+        contactNumber: driverProfile.contactNumber || prev.contactNumber,
+        driverLicenseDocument: retainSelectedDocument(driverProfile.driverLicenseDocument, prev.driverLicenseDocument),
+        validIdDocument: retainSelectedDocument(driverProfile.validIdDocument, prev.validIdDocument),
+      }));
 
-    setFranchiseForm((prev) => ({
-      // Prefer DB values; otherwise keep what the driver already typed (don't clear on profile refresh)
-      bodyNumber: driverProfile.bodyNumber || prev.bodyNumber,
-      plateNumber: driverProfile.plateNumber || prev.plateNumber,
-      makeModel: driverProfile.makeModel || prev.makeModel,
-      color: driverProfile.color || prev.color,
-      engineNumber: driverProfile.engineNumber || prev.engineNumber,
-      chassisNumber: driverProfile.chassisNumber || prev.chassisNumber,
-      // Preserve existing QR from DB; keep auto-generated one if none stored yet
-      qrCodeValue: driverProfile.qrCodeValue || prev.qrCodeValue,
-      todaCertificateDocument: driverProfile.todaCertificateDocument || prev.todaCertificateDocument,
-      orCrDocument: driverProfile.orCrDocument || prev.orCrDocument,
-      insuranceDocument: driverProfile.insuranceDocument || prev.insuranceDocument,
-    }));
+      setFranchiseForm((prev) => ({
+        // Prefer DB values; otherwise keep what the driver already typed (don't clear on profile refresh)
+        bodyNumber: driverProfile.bodyNumber || prev.bodyNumber,
+        plateNumber: driverProfile.plateNumber || prev.plateNumber,
+        makeModel: driverProfile.makeModel || prev.makeModel,
+        color: driverProfile.color || prev.color,
+        engineNumber: driverProfile.engineNumber || prev.engineNumber,
+        chassisNumber: driverProfile.chassisNumber || prev.chassisNumber,
+        // Preserve existing QR from DB; keep auto-generated one if none stored yet
+        qrCodeValue: driverProfile.qrCodeValue || prev.qrCodeValue,
+        todaCertificateDocument: retainSelectedDocument(driverProfile.todaCertificateDocument, prev.todaCertificateDocument),
+        orCrDocument: retainSelectedDocument(driverProfile.orCrDocument, prev.orCrDocument),
+        insuranceDocument: retainSelectedDocument(driverProfile.insuranceDocument, prev.insuranceDocument),
+      }));
+    });
+    return () => { current = false; };
   }, [driverProfile, nasugbuBarangays]);
 
+  const selectedBarangay = nasugbuBarangays.find((item) => item.code === todaForm.barangayCode);
+  const ownedToda = driverProfile?.ownedToda;
+  const existingTodaCode = !selectedBarangay || ownedToda?.barangay === selectedBarangay.name ? ownedToda?.todaCode : null;
+  const previewBarangayCode = selectedBarangay && !existingTodaCode ? selectedBarangay.code : null;
+  const todaCodePreview = existingTodaCode || (todaCodeResult?.barangayCode === previewBarangayCode ? todaCodeResult.code : '');
+
   useEffect(() => {
-    const selectedBarangay = nasugbuBarangays.find((item) => item.code === todaForm.barangayCode);
-    if (!selectedBarangay) {
-      setTodaCodePreview(driverProfile?.ownedToda?.todaCode || '');
-      return undefined;
-    }
-
-    if (
-      driverProfile?.ownedToda?.todaCode
-      && driverProfile.ownedToda.barangay === selectedBarangay.name
-    ) {
-      setTodaCodePreview(driverProfile.ownedToda.todaCode);
-      return undefined;
-    }
-
+    if (!previewBarangayCode) return;
     let cancelled = false;
-
-    getTodaCodePreview(todaForm.barangayCode).then((result) => {
-      if (cancelled) {
-        return;
-      }
-
-      if (result?.todaCode) {
-        setTodaCodePreview(result.todaCode);
-      } else {
-        setTodaCodePreview('');
-      }
+    getTodaCodePreview(previewBarangayCode).then((result) => {
+      if (!cancelled) setTodaCodeResult({ barangayCode: previewBarangayCode, code: result?.todaCode || '' });
     }).catch(() => {
-      if (!cancelled) {
-        setTodaCodePreview('');
-      }
+      if (!cancelled) setTodaCodeResult(null);
     });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    driverProfile?.ownedToda?.barangay,
-    driverProfile?.ownedToda?.todaCode,
-    nasugbuBarangays,
-    todaForm.barangayCode,
-  ]);
+    return () => { cancelled = true; };
+  }, [previewBarangayCode]);
 
   const stepMeta = useMemo(() => STEP_META[driverProfile?.onboardingStep] || STEP_META.start, [driverProfile?.onboardingStep]);
   const StepIcon = stepMeta.icon;

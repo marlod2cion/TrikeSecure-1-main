@@ -1,17 +1,9 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents, Circle } from 'react-leaflet';
-import L from 'leaflet';
+import L from '../utils/leafletIcons';
 import { useApp } from '../contexts/AppContext';
 import { API_URL } from '../services/api';
 import '../styles/MapBackground.css';
-
-// Fix Leaflet default icon paths broken by Vite bundling
-delete L.Icon.Default.prototype._getIconUrl;
-L.Icon.Default.mergeOptions({
-  iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
-  iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
-  shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
-});
 
 const DEFAULT_CENTER = [12.8797, 121.7740]; // Philippines center — fallback only
 const DEFAULT_ZOOM = 6;
@@ -57,7 +49,7 @@ function MapMovementHandler() {
 
 // Handles map clicks when pick mode is active
 function MapClickHandler() {
-  const { view, pinTarget, setPinTarget, setUserPickup, setDestination, setDestinationPin } = useApp();
+  const { view, pinTarget, setPinTarget, setUserPickup } = useApp();
   useMapEvents({
     click: async (e) => {
       if (view === 'commuter') {
@@ -261,10 +253,8 @@ const commuterRequestIcon = L.divIcon({
 const STADIA_API_KEY = import.meta.env.VITE_STADIA_API_KEY || '';
 
 function DarkAwareTileLayer({ darkMode }) {
-  if (darkMode) {
-    const stadiaDarkUrl = STADIA_API_KEY
-      ? `https://tiles.stadiamaps.com/tiles/alidade_smooth_dark/{z}/{x}/{y}{r}.png?api_key=${STADIA_API_KEY}`
-      : 'https://tiles.stadiamaps.com/tiles/alidade_smooth_dark/{z}/{x}/{y}{r}.png';
+  if (darkMode && STADIA_API_KEY) {
+    const stadiaDarkUrl = 'https://tiles.stadiamaps.com/tiles/alidade_smooth_dark/{z}/{x}/{y}{r}.png?api_key=' + encodeURIComponent(STADIA_API_KEY);
 
     return (
       <TileLayer
@@ -279,8 +269,10 @@ function DarkAwareTileLayer({ darkMode }) {
 
   return (
     <TileLayer
-      key="voyager"
-      url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
+      key={darkMode ? 'carto-dark' : 'voyager'}
+      url={darkMode
+        ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
+        : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'}
       maxZoom={20}
       minZoom={3}
       attribution="&copy; OpenStreetMap contributors &copy; CARTO"
@@ -337,7 +329,7 @@ function UserLocationDot() {
       if (watchIdRef.current !== null) navigator.geolocation.clearWatch(watchIdRef.current);
       if (markerRef.current) { markerRef.current.remove(); markerRef.current = null; }
     };
-  }, [view, map]);
+  }, [view, map, setLiveLocation]);
 
   return null;
 }
@@ -347,14 +339,16 @@ function UserLocationInit() {
   const map = useMap();
   useEffect(() => {
     if (!navigator.geolocation) return;
+    let cancelled = false;
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        map.setView([pos.coords.latitude, pos.coords.longitude], 15);
+        if (!cancelled) map.setView([pos.coords.latitude, pos.coords.longitude], 15);
       },
       () => { /* permission denied — keep default center */ },
       { enableHighAccuracy: true, timeout: 8000 }
     );
-  }, []);
+    return () => { cancelled = true; };
+  }, [map]);
   return null;
 }
 
@@ -370,14 +364,14 @@ function FlyToPoint() {
       // Only fly if no route yet (route layer will fitBounds when both are set)
       if (!destinationPin) map.flyTo([userPickup.lat, userPickup.lng], 17, { duration: 1.2 });
     }
-  }, [userPickup]);
+  }, [userPickup, destinationPin, map]);
   useEffect(() => {
     if (destinationPin && destinationPin !== prevDest.current) {
       prevDest.current = destinationPin;
       // Route layer will fitBounds — just a quick fly while waiting for OSRM
       map.flyTo([destinationPin.lat, destinationPin.lng], 16, { duration: 1.0 });
     }
-  }, [destinationPin]);
+  }, [destinationPin, map]);
   return null;
 }
 
@@ -513,10 +507,6 @@ function CommuterRequestMarkers() {
   );
 }
 
-
-function getActiveMapRide(view, activeDriverRide, activeCommuterRide) {
-  return view === 'driver' ? activeDriverRide : activeCommuterRide;
-}
 
 function ActiveRidePickupMarker() {
   const { view, activeDriverRides, activeCommuterRide } = useApp();

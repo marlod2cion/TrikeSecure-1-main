@@ -14,6 +14,10 @@ export default defineConfig({
         target: 'http://localhost:5000',
         changeOrigin: true,
       },
+      '/uploads/driver-documents': {
+        target: 'http://localhost:5000',
+        changeOrigin: true,
+      },
     },
   },
 })

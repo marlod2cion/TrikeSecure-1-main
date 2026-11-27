@@ -3,7 +3,7 @@ import {
   AlertTriangle, CheckCircle2, Clock, ExternalLink, Loader2,
   MapPin, RefreshCw, Route, Search, ShieldCheck, Siren, User, X
 } from 'lucide-react';
-import { getAdminSosAlerts, resolveAdminSosAlert } from '../../services/api';
+import { getAdminSosAlerts, updateAdminSosAlert } from '../../services/api';
 
 const POLL_MS = 5000;
 
@@ -66,8 +66,10 @@ function mapUrl(alert) {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${alert.latitude},${alert.longitude}`)}`;
 }
 
-function SosAlertRow({ alert, dm, onResolve, isBusy }) {
+function SosAlertRow({ alert, dm, onUpdate, isBusy }) {
   const isActive = alert.status === 'active';
+  const workflowStatus = isActive ? alert.acknowledgedAt ? 'Acknowledged' : 'Submitted' : 'Resolved';
+  const action = alert.acknowledgedAt ? 'resolve' : 'acknowledge';
   const locationUrl = mapUrl(alert);
   const rideLabel = alert.rideId ? `Ride #${alert.rideId}` : 'No ride linked';
 
@@ -78,7 +80,7 @@ function SosAlertRow({ alert, dm, onResolve, isBusy }) {
           <div className="min-w-0 flex-1">
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <span className={`rounded-lg border px-2 py-0.5 text-[10px] font-black uppercase tracking-wide ${statusClass(alert.status, dm)}`}>
-                {alert.status}
+                {workflowStatus}
               </span>
               <span className={`rounded-lg px-2 py-0.5 text-[10px] font-black uppercase tracking-wide ${dm ? 'bg-white/5 text-gray-300' : 'bg-gray-100 text-gray-600'}`}>
                 {alert.userRole}
@@ -127,13 +129,13 @@ function SosAlertRow({ alert, dm, onResolve, isBusy }) {
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => onResolve(alert.alertId)}
+                onClick={() => onUpdate(alert.alertId, action)}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-black transition disabled:opacity-70 ${
                   dm ? 'bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                 }`}
               >
                 {isBusy ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
-                Resolve
+                {action === 'resolve' ? 'Resolve' : 'Acknowledge'}
               </button>
             )}
           </div>
@@ -154,14 +156,16 @@ export default function SosAlertsTab({ dm }) {
   const loadData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
 
-    const result = await getAdminSosAlerts();
-    if (Array.isArray(result)) {
+    try {
+      const result = await getAdminSosAlerts();
+      if (!Array.isArray(result)) throw new Error(result?.message);
       setAlerts(result);
-    } else {
-      setNotice({ type: 'error', message: result?.message || 'Failed to load SOS alerts.' });
+      setNotice((previous) => previous?.type === 'loadError' ? null : previous);
+    } catch {
+      setNotice({ type: 'loadError', message: 'Could not refresh SOS alerts. Displayed results may be out of date.' });
+    } finally {
+      if (!silent) setLoading(false);
     }
-
-    if (!silent) setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -184,16 +188,17 @@ export default function SosAlertsTab({ dm }) {
     };
   }, [loadData]);
 
-  async function handleResolve(alertId) {
+  async function handleUpdate(alertId, action) {
     setBusyId(alertId);
-    const result = await resolveAdminSosAlert(alertId);
-    if (result?.message?.toLowerCase().includes('resolved')) {
-      setNotice({ type: 'success', message: 'SOS alert marked as resolved.' });
+    try {
+      const result = await updateAdminSosAlert(alertId, action);
+      setNotice({ type: 'success', message: result.message });
       await loadData(true);
-    } else {
-      setNotice({ type: 'error', message: result?.message || 'Failed to resolve SOS alert.' });
+    } catch (error) {
+      setNotice({ type: 'error', message: error.message || 'Could not update the SOS alert.' });
+    } finally {
+      setBusyId(null);
     }
-    setBusyId(null);
   }
 
   const filtered = useMemo(() => {
@@ -292,7 +297,7 @@ export default function SosAlertsTab({ dm }) {
               key={alert.alertId}
               alert={alert}
               dm={dm}
-              onResolve={handleResolve}
+              onUpdate={handleUpdate}
               isBusy={busyId === alert.alertId}
             />
           ))}

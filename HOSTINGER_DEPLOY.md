@@ -31,23 +31,20 @@ The ZIP has `package.json` and `index.js` at its root, plus the built React app 
 | `DB_USER` | `u194833956_trick` |
 | `DB_PASSWORD` | The MySQL user's password |
 | `SESSION_TABLE` | `user_sessions` |
+| `DOCUMENT_UPLOAD_DIR` | Absolute path to a persistent private directory outside the deployment and public web roots |
 | `GEOAPIFY_KEY` | Optional server side geocoding key, if those features are used |
 
 Do not add a fixed `PORT` unless Hostinger explicitly asks for one; the server reads the port Hostinger assigns and otherwise uses 3000 in production.
 
-The existing database in hPanel shows data. Check its tables in phpMyAdmin before deploying. Do **not** import `server/schema.sql` into it: that script drops existing tables and selects the local database name `trikesec`. The ZIP does not import or modify database tables.
+Back up the existing database and document directory before deploying. Use `server/schema.sql` only to initialize a fresh database. For a fresh Hostinger database whose name differs from `trikesec`, edit a local copy of the schema to select that database and use the credentials provided by hPanel. The app applies versioned migrations at startup. If the app's database user lacks schema privileges, run `npm run migrate --prefix server` with a database administrator account for that database before starting the new app.
 
-Driver documents stored under `server/uploads` are also outside the ZIP. Back up existing uploaded documents and plan persistent storage for future documents; Hostinger says files managed by Node.js deployments can be overwritten on redeploy. If `trikesecure.online` is already assigned to another Hostinger website, test the Node app on a temporary domain first. Hostinger's instructions say an existing website must be removed before reusing its domain, and removal can delete its files and databases, so download a full backup before changing that website.
+Copy existing files from `server/uploads/driver-documents` to `DOCUMENT_UPLOAD_DIR` before redeploying and preserve their filenames. Confirm a document owner and an LGU reviewer can open an existing document after rollout. Verify that any web server rule for `/uploads` sends document requests to Express so its authorization checks apply. Test database and document restore together in staging before relying on the backups.
 
 For later releases, run the packaging command again, then use **Website Dashboard → Redeploy → Upload new files** to upload the new ZIP.
 
 ## Optional demo data for testing
 
-If the selected Hostinger database is empty, import `trikesec (2).sql` to create the tables and add six users (the two original commuter accounts plus four demo accounts), one TODA, two drivers, five tricycles, five franchises, three rides, two ratings, and one complaint. Four tricycles have approved franchises; one is pending. Select `u194833956_trikesec` in phpMyAdmin before importing. This file creates tables and is only for an empty database. It no longer creates or switches to a local database named `trikesec`.
-
-If the selected Hostinger database already has the TrikeSecure tables, use the additive demo seed below instead.
-
-If you already imported demo seed `fbf667ac`, import `dist-hostinger/trikesecure-more-demo-data-fbf667ac.sql` to add four tricycles, their franchise records, two completed rides, and a rating. You can reimport this file without creating duplicate sample records. If you have not imported that seed yet, import the updated `trikesecure-demo-seed-fbf667ac.sql` instead; it includes the extra data.
+Use the generated synthetic seed against an initialized staging or disposable database.
 
 Run `npm.cmd run seed:hostinger-demo` to create a uniquely named SQL import and a private demo login file in `dist-hostinger/`. In hPanel, open **Databases → Management → Enter phpMyAdmin** for `u194833956_trikesec`, select that database in the left sidebar, then use **Import → Choose File → Go** with only the generated `trikesecure-demo-seed-*.sql` file. Back up the existing database first. The import adds four demo accounts and linked TODA, driver, tricycle, franchise, ride, rating, and complaint rows. Importing the same file twice skips the existing demo rows.
 

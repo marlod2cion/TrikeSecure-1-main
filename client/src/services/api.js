@@ -234,14 +234,23 @@ export async function submitDriverFranchiseApplication(payload) {
   return parseResponse(res);
 }
 
-export async function triggerSOS(latitude, longitude, rideId = null, message = null) {
+export async function triggerSOS({ latitude, longitude, rideId, requestKey }) {
   const res = await fetch(`${API_URL}/sos`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ latitude, longitude, rideId, message }),
+    body: JSON.stringify({ latitude, longitude, rideId, requestKey }),
+    signal: AbortSignal.timeout(12000),
   });
-  return parseResponse(res);
+  const data = await parseResponse(res);
+  if (!res.ok || !Number.isSafeInteger(data?.alertId) || data.alertId < 1) {
+    throw new Error(data?.message || 'Could not confirm the SOS alert.');
+  }
+  return data;
+}
+
+export async function getSosAlert(alertId) {
+  return apiFetch('/sos/' + alertId, { cache: 'no-store', signal: AbortSignal.timeout(12000) });
 }
 
 export async function getAdminTodas(status = null) {
@@ -401,8 +410,14 @@ export async function getAdminSosAlerts(status = null) {
   return apiFetch(`/admin/sos-alerts${suffix}`);
 }
 
-export async function resolveAdminSosAlert(alertId) {
-  return apiFetch(`/admin/sos-alerts/${alertId}/resolve`, { method: 'PATCH' });
+export async function updateAdminSosAlert(alertId, action) {
+  const response = await fetch(API_URL + '/admin/sos-alerts/' + alertId + '/' + action, {
+    method: 'PATCH',
+    credentials: 'include',
+  });
+  const data = await parseResponse(response);
+  if (!response.ok) throw new Error(data.message);
+  return data;
 }
 
 export async function getAdminRatings() {

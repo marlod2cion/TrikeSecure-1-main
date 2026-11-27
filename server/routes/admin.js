@@ -740,7 +740,6 @@ router.patch('/complaints/:id/resolve', async (req, res) => {
   }
 });
 
-/* ── GET /admin/ratings — All ride ratings ── */
 router.get('/sos-alerts', async (req, res) => {
   const statusFilter = normalizeOptionalText(req.query.status);
 
@@ -762,6 +761,7 @@ router.get('/sos-alerts', async (req, res) => {
           s.ride_id AS rideId,
           s.message,
           s.created_at AS createdAt,
+          s.acknowledged_at AS acknowledgedAt,
           s.status,
           r.status AS rideStatus,
           r.pickup_location AS pickupLocation,
@@ -782,6 +782,7 @@ router.get('/sos-alerts', async (req, res) => {
         WHERE (? IS NULL OR s.status = ?)
         ORDER BY
           CASE s.status WHEN 'active' THEN 0 ELSE 1 END,
+          s.acknowledged_at IS NOT NULL,
           s.created_at DESC
         LIMIT 200
       `,
@@ -792,6 +793,24 @@ router.get('/sos-alerts', async (req, res) => {
   } catch (error) {
     console.error('Admin SOS alert list error:', error);
     return res.status(500).json({ message: 'Server error.' });
+  }
+});
+
+router.patch('/sos-alerts/:id/acknowledge', async (req, res) => {
+  const alertId = parsePositiveInt(req.params.id);
+  if (!alertId) return res.status(400).json({ message: 'Invalid SOS alert ID.' });
+
+  try {
+    const [result] = await db.execute(
+      "UPDATE sos_alerts SET acknowledged_at = COALESCE(acknowledged_at, CURRENT_TIMESTAMP), "
+        + "acknowledged_by_user_id = COALESCE(acknowledged_by_user_id, ?) WHERE alert_id = ? AND status = 'active'",
+      [req.session.userId, alertId],
+    );
+    if (!result.affectedRows) return res.status(404).json({ message: 'Active SOS alert not found.' });
+    return res.json({ message: 'SOS alert acknowledged.' });
+  } catch (error) {
+    console.error('Unable to acknowledge SOS alert:', error.code || error.name);
+    return res.status(500).json({ message: 'Unable to acknowledge SOS alert.' });
   }
 });
 
@@ -806,10 +825,12 @@ router.patch('/sos-alerts/:id/resolve', async (req, res) => {
     const [result] = await db.query(
       `
         UPDATE sos_alerts
-        SET status = 'resolved'
+        SET status = 'resolved',
+            acknowledged_at = COALESCE(acknowledged_at, CURRENT_TIMESTAMP),
+            acknowledged_by_user_id = COALESCE(acknowledged_by_user_id, ?)
         WHERE alert_id = ? AND status <> 'resolved'
       `,
-      [alertId],
+      [req.session.userId, alertId],
     );
 
     if (result.affectedRows === 0) {

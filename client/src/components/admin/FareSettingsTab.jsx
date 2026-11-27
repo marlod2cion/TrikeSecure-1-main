@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { Save, Settings2, MapPin, Loader2, History, Clock, User, TrendingUp, CheckCircle2 } from 'lucide-react';
 import { API_URL } from '../../services/api';
 
@@ -22,15 +22,7 @@ export default function FareSettingsTab({ dm }) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({ text: '', ok: true });
 
-  useEffect(() => { fetchAll(); }, []);
-
-  const fetchAll = async () => {
-    setLoading(true);
-    await Promise.all([fetchFare(), fetchHistory()]);
-    setLoading(false);
-  };
-
-  const fetchFare = async () => {
+  const fetchFare = useCallback(async () => {
     try {
       const res = await fetch(`${API_URL}/fare/latest`, { credentials: 'include' });
       const data = await res.json();
@@ -42,14 +34,18 @@ export default function FareSettingsTab({ dm }) {
         });
       }
     } catch (err) { console.error(err); }
-  };
+  }, []);
 
-  const fetchHistory = async () => {
+  const fetchHistory = useCallback(async () => {
     try {
       const res = await fetch(`${API_URL}/fare/history`, { credentials: 'include' });
       if (res.ok) setHistory(await res.json());
     } catch (err) { console.error(err); }
-  };
+  }, []);
+
+  useEffect(() => {
+    void Promise.all([fetchFare(), fetchHistory()]).finally(() => setLoading(false));
+  }, [fetchFare, fetchHistory]);
 
   const handleSave = async (e) => {
     e.preventDefault();
