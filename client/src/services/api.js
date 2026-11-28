@@ -87,8 +87,13 @@ export async function getMe() {
 }
 
 export async function getDriverByQr(qrValue) {
-  const encoded = encodeURIComponent(qrValue);
-  return apiFetch(`/scan/qr/${encoded}`);
+  const params = new URLSearchParams({ value: qrValue });
+  return apiFetch('/scan/qr?' + params, { signal: AbortSignal.timeout(10000) });
+}
+
+export function searchScanVehicles(query) {
+  const params = new URLSearchParams({ q: query });
+  return apiFetch('/scan/search?' + params, { signal: AbortSignal.timeout(10000) });
 }
 
 export async function getRideQuote(points, signal) {
@@ -318,14 +323,14 @@ export async function reviewAdminDriver(driverId, status, remarks = '') {
   });
 }
 
-export async function searchDriversByBodyNumber(plateNumber) {
+export async function searchDriversByBodyNumber(plateNumber, signal) {
   const params = new URLSearchParams();
   if (plateNumber) {
     params.set('plateNumber', plateNumber);
   }
 
   const suffix = params.toString() ? `?${params.toString()}` : '';
-  return apiFetch(`/complaints/drivers/search${suffix}`);
+  return apiFetch(`/complaints/drivers/search${suffix}`, { signal });
 }
 
 export async function submitComplaint(payload) {

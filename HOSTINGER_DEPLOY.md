@@ -13,10 +13,10 @@ In hPanel, create a **Node.js Web App** and choose **Import your Git repository*
 | Build command | `npm run build` |
 | Package manager | `npm` |
 | Output directory | `.` |
-| Entry file | `server/index.js` |
+| Entry file | `app.js` |
 | Start command (if shown) | `npm start` |
 
-Choose **Other** to expose the build command for this full-stack app. Hostinger installs the Express server's runtime dependencies from the root lockfile. Select `npm run build` from the dropdown to install the client dependencies and write the React build to `server/public`. Keep the output directory at `.` so the deployment includes `server/index.js` and the rest of the server files. Express serves the frontend and `/api` from the same domain. Add the environment variables listed below in hPanel, including an absolute `DOCUMENT_UPLOAD_DIR` outside the deployment directory for persistent uploads.
+Choose **Other** to expose the build command for this full-stack app. Hostinger installs the Express server's runtime dependencies from the root lockfile. Select `npm run build` from the dropdown to install the client dependencies and write the React build to `server/public`. Keep the output directory at `.` so the deployment includes `app.js` and the server files. `app.js` starts Express when a managed launcher loads the entry file with `require()`. Express serves the frontend and `/api` from the same domain. Add the environment variables listed below in hPanel, including an absolute `DOCUMENT_UPLOAD_DIR` outside the deployment directory for persistent uploads.
 
 After the initial deployment, check that auto-deployment is on for `main`. A push to `main` triggers a new build. In hPanel **Deployments**, check that the new deployment shows the pushed commit. Once it succeeds, open the homepage and `/api/ready` to check the frontend and database connection. The existing manually triggered GitHub Actions SSH deployment is a separate path.
 
@@ -39,7 +39,7 @@ The ZIP has `package.json` and `index.js` at its root, plus the built React app 
 1. In hPanel, create a **Web App / Node.js website** and choose **Upload your website files**. Upload the ZIP in that deployment flow, not to `public_html` in File Manager. This requires a Hostinger plan that supports Node.js web apps.
 2. Choose Node.js 20, 22, or 24. Select **Express.js** if asked for the framework. Set the entry file to `index.js` and the start command to `npm start` if Hostinger does not detect them. The React site is already built, so a build command is unnecessary. Leave the output directory at the detected default; if the form requires one for this server app, use `.` (the ZIP root that contains `index.js`).
 3. Enter the environment variables below in Hostinger's deployment settings. Set `DB_PASSWORD` to the password created for the MySQL user. Use `127.0.0.1` for Hostinger MySQL on the same hosting plan.
-4. Deploy, then open `https://YOUR_DOMAIN/api/health`. It should return JSON with `"status":"OK"`. Open the homepage and a nested route directly, then test sign in and a database backed action.
+4. Deploy, then open `https://YOUR_DOMAIN/api/ready`. It should return `{"status":"ready"}` when MySQL is connected and the migration journal is available. Test sign-in on the HTTPS site. As a commuter, open **Scan** and verify a registered tricycle using its QR code, a QR photo, or a search by driver name, body number, or plate number. Select a pickup and destination in **Ride** and confirm that a fare appears before booking. The camera requires browser permission on HTTPS or localhost.
 
 | Variable | Value |
 | --- | --- |
@@ -55,7 +55,9 @@ The ZIP has `package.json` and `index.js` at its root, plus the built React app 
 | `DB_PASSWORD` | The MySQL user's password |
 | `SESSION_TABLE` | `user_sessions` |
 | `DOCUMENT_UPLOAD_DIR` | Absolute path to a persistent private directory outside the deployment and public web roots |
-| `GEOAPIFY_KEY` | Optional server side geocoding key, if those features are used |
+| `GEOAPIFY_KEY` | Server-side Geoapify API key for address suggestions and reverse lookup. Map pins work with coordinate labels while lookup is unavailable. |
+
+If pins show coordinates instead of an address, check `GEOAPIFY_KEY` in hPanel and the Geoapify project quota and key restrictions. The LGU **Support Operations** screen displays provider outcomes and upstream HTTP status codes.
 
 Do not add a fixed `PORT` unless Hostinger explicitly asks for one; the server reads the port Hostinger assigns and otherwise uses 3000 in production.
 

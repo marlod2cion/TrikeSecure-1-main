@@ -113,7 +113,10 @@ app.use(helmet({
         'https://*.basemaps.cartocdn.com',
         'https://tiles.stadiamaps.com',
       ],
-      connectSrc: ["'self'", 'https://translate.googleapis.com'],
+      // The license OCR worker is served locally and loads its engine and English model from jsDelivr.
+      scriptSrc: ["'self'", "'wasm-unsafe-eval'", 'https://cdn.jsdelivr.net/npm/tesseract.js-core@v7.0.0/'],
+      workerSrc: ["'self'"],
+      connectSrc: ["'self'", 'https://translate.googleapis.com', 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/'],
     },
   },
 }));

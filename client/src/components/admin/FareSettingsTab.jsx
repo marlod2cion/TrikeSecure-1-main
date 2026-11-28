@@ -127,7 +127,7 @@ export default function FareSettingsTab({ dm }) {
                   <label className={labelCls}>Base Fare (PHP)</label>
                   <div className="relative">
                     <span className="absolute inset-y-0 left-3 flex items-center text-sm font-bold text-gray-400">₱</span>
-                    <input type="number" step="0.01" name="base_fare"
+                    <input type="number" min="0" step="0.01" name="base_fare"
                       value={fare.base_fare} onChange={handleChange} className={inputCls} />
                   </div>
                   <p className={`text-xs ${dm ? 'text-slate-500' : 'text-gray-400'}`}>Initial cost for every ride.</p>
@@ -138,7 +138,7 @@ export default function FareSettingsTab({ dm }) {
                   <label className={labelCls}>Base Distance (KM)</label>
                   <div className="relative">
                     <span className="absolute inset-y-0 left-3 flex items-center text-gray-400"><MapPin size={14} /></span>
-                    <input type="number" step="0.1" name="base_distance_km"
+                    <input type="number" min="0.01" step="0.01" name="base_distance_km"
                       value={fare.base_distance_km} onChange={handleChange} className={inputCls} />
                   </div>
                   <p className={`text-xs ${dm ? 'text-slate-500' : 'text-gray-400'}`}>Distance covered by base fare.</p>
@@ -149,7 +149,7 @@ export default function FareSettingsTab({ dm }) {
                   <label className={labelCls}>Per KM Rate (PHP)</label>
                   <div className="relative">
                     <span className="absolute inset-y-0 left-3 flex items-center text-sm font-bold text-gray-400">₱</span>
-                    <input type="number" step="0.01" name="per_km_rate"
+                    <input type="number" min="0" step="0.01" name="per_km_rate"
                       value={fare.per_km_rate} onChange={handleChange} className={inputCls} />
                   </div>
                   <p className={`text-xs ${dm ? 'text-slate-500' : 'text-gray-400'}`}>Added cost per km exceeding base.</p>

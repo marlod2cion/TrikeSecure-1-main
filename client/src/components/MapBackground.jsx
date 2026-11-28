@@ -282,18 +282,16 @@ function FlyToPoint() {
   const prevPickup = useRef(null);
   const prevDest = useRef(null);
   useEffect(() => {
-    if (userPickup && userPickup !== prevPickup.current) {
-      prevPickup.current = userPickup;
-      // Only fly if no route yet (route layer will fitBounds when both are set)
-      if (!destinationPin) map.flyTo([userPickup.lat, userPickup.lng], 17, { duration: 1.2 });
-    }
+    if (userPickup?.lat === prevPickup.current?.lat && userPickup?.lng === prevPickup.current?.lng) return;
+    prevPickup.current = userPickup;
+    // Only fly if no route yet (route layer will fitBounds when both are set)
+    if (userPickup && !destinationPin) map.flyTo([userPickup.lat, userPickup.lng], 17, { duration: 1.2 });
   }, [userPickup, destinationPin, map]);
   useEffect(() => {
-    if (destinationPin && destinationPin !== prevDest.current) {
-      prevDest.current = destinationPin;
-      // Route layer will fitBounds — just a quick fly while waiting for OSRM
-      map.flyTo([destinationPin.lat, destinationPin.lng], 16, { duration: 1.0 });
-    }
+    if (destinationPin?.lat === prevDest.current?.lat && destinationPin?.lng === prevDest.current?.lng) return;
+    prevDest.current = destinationPin;
+    // Route layer will fitBounds while the road route loads.
+    if (destinationPin) map.flyTo([destinationPin.lat, destinationPin.lng], 16, { duration: 1.0 });
   }, [destinationPin, map]);
   return null;
 }

@@ -2,10 +2,11 @@ const { createHmac, timingSafeEqual } = require('node:crypto');
 const { calculateHaversineDistanceKm } = require('./geo');
 
 const QUOTE_VALID_MS = 5 * 60 * 1000;
+const DEFAULT_FARE_SETTINGS = { base_fare: 20, base_distance_km: 3, per_km_rate: 0.50 };
 
 async function getLatestFareSettings(executor) {
   const [[settings]] = await executor.query('SELECT * FROM fare_settings ORDER BY effective_date DESC, id DESC LIMIT 1');
-  return settings;
+  return settings ?? DEFAULT_FARE_SETTINGS;
 }
 
 function calculateFareAmount(settings, points) {

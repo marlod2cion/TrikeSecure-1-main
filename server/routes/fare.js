@@ -8,13 +8,6 @@ const { getLatestFareSettings } = require('../services/fareQuote');
 router.get('/latest', requireAuth, async (req, res) => {
   try {
     const settings = await getLatestFareSettings(db);
-    if (!settings) {
-      return res.json({
-        base_fare: 20.00,
-        base_distance_km: 3.00,
-        per_km_rate: 0.50
-      });
-    }
     res.json(settings);
   } catch (error) {
     console.error('Error fetching fare:', error);
@@ -29,16 +22,24 @@ router.post('/update', requireAuth, async (req, res) => {
     return res.status(403).json({ error: 'Admin access required' });
   }
 
-  const { base_fare, base_distance_km, per_km_rate } = req.body;
-  if (!base_fare || !base_distance_km || !per_km_rate) {
-    return res.status(400).json({ error: 'Missing fare parameters' });
+  const fares = ['base_fare', 'base_distance_km', 'per_km_rate'].map((key) => {
+    const value = req.body?.[key];
+    if (typeof value === 'number' || (typeof value === 'string' && /^\d+(\.\d{1,2})?$/.test(value.trim()))) {
+      return Number(value);
+    }
+    return NaN;
+  });
+  const [baseFare, baseDistance, perKmRate] = fares;
+  if (!fares.every((value) => Number.isFinite(value) && value >= 0)
+    || baseFare > 99999999.99 || baseDistance <= 0 || baseDistance > 9999.99 || perKmRate > 99999999.99) {
+    return res.status(400).json({ error: 'Enter valid fare rates and a base distance greater than zero.' });
   }
 
   try {
     await db.query(
       `INSERT INTO fare_settings (base_fare, base_distance_km, per_km_rate, set_by_admin_id)
        VALUES (?, ?, ?, ?)`,
-      [base_fare, base_distance_km, per_km_rate, req.session.userId]
+      [...fares, req.session.userId]
     );
     res.json({ success: true, message: 'Fare settings updated.' });
   } catch (error) {

@@ -1,4 +1,5 @@
 import { createWorker } from 'tesseract.js';
+import workerPath from 'tesseract.js/dist/worker.min.js?url';
 
 /**
  * Philippine driver's license OCR parser.
@@ -109,6 +110,8 @@ export async function parseLicenseOCR(imageSource, onProgress) {
 
   try {
     worker = await createWorker('eng', 1, {
+      workerPath,
+      workerBlobURL: false,
       logger: (info) => {
         if (onProgress && info.status === 'recognizing text') {
           onProgress(info.progress);

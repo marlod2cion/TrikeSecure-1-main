@@ -91,7 +91,7 @@ const TOUR_STEPS = [
   {
     icon: ShieldCheck,
     title: 'Scan QR code',
-    body: 'Point the camera at the tricycle QR code to check its franchise details.',
+    body: 'Point the camera at the tricycle QR code or use Scan QR photo.',
     tab: 'scan',
     target: 'scan-camera',
     placement: 'below',
@@ -99,7 +99,7 @@ const TOUR_STEPS = [
   {
     icon: QrCode,
     title: 'Manual search',
-    body: 'If the QR is not working, type the body number here and tap Search.',
+    body: 'Enter the driver name, body number, or plate number and tap Search.',
     tab: 'scan',
     target: 'manual-search',
     placement: 'above',
@@ -107,7 +107,7 @@ const TOUR_STEPS = [
   {
     icon: AlertCircle,
     title: 'Driver details',
-    body: 'After a successful scan, you can review the driver, plate number, TODA, license, and contact number.',
+    body: 'Open a result to see the driver name, tricycle details, TODA, and franchise status.',
     tab: 'scan',
     target: 'scan-camera',
     placement: 'below',

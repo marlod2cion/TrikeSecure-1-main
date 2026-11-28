@@ -1,11 +1,12 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { access, mkdtemp, rmdir } = require('node:fs/promises');
+const { access, mkdtemp, rmdir, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { after, before, test } = require('node:test');
 const { Browser, Builder, By, Key, WebElement, until } = require('selenium-webdriver');
 const chrome = require('selenium-webdriver/chrome');
+const QRCode = require('qrcode');
 const { Network } = require('selenium-webdriver/bidi/network');
 const { AddInterceptParameters } = require('selenium-webdriver/bidi/addInterceptParameters');
 const { ProvideResponseParameters } = require('selenium-webdriver/bidi/provideResponseParameters');
@@ -60,12 +61,16 @@ after(async () => {
   }
 });
 
-async function startBrowser(t) {
+async function startBrowser(t, cameraFile) {
   const options = new chrome.Options()
     .enableBidi()
     .setPageLoadStrategy('eager')
     .addArguments('--headless', '--disable-dev-shm-usage', '--disable-gpu', '--window-size=1280,900')
     .setUserPreferences({ 'profile.default_content_setting_values.geolocation': 2 });
+  if (cameraFile) {
+    options.addArguments('--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+      '--use-file-for-fake-video-capture=' + cameraFile);
+  }
   if (process.env.CHROME_PATH) options.setChromeBinaryPath(process.env.CHROME_PATH);
   const builder = new Builder().forBrowser(Browser.CHROME).setChromeOptions(options);
   if (process.env.CHROMEDRIVER_PATH) builder.setChromeService(new chrome.ServiceBuilder(process.env.CHROMEDRIVER_PATH));
@@ -148,6 +153,87 @@ async function registerBrowserCommuter() {
   return account;
 }
 
+test('the Scan tab falls back to a laptop webcam, reads a QR photo, and finds drivers and vehicles', async (t) => {
+  const cookie = await apiSession(accounts.driver);
+  const profile = await (await api('/api/rides/driver-profile', { cookie })).json();
+  assert.ok(profile.qrCodeValue);
+
+  const fixtures = await mkdtemp(path.join(tmpdir(), 'trikesecure-qr-'));
+  const cameraFile = path.join(fixtures, 'camera.y4m');
+  const photo = path.join(fixtures, 'photo.png');
+  await QRCode.toFile(photo, profile.qrCodeValue);
+
+  // A single static YUV frame supplies a QR code to Chrome's camera feature.
+  const width = 640;
+  const height = 480;
+  const qr = QRCode.create(profile.qrCodeValue).modules;
+  const scale = 8;
+  const pixels = Buffer.alloc(width * height * 1.5, 128);
+  pixels.fill(235, 0, width * height);
+  const left = (width - qr.size * scale) / 2;
+  const top = (height - qr.size * scale) / 2;
+  for (let row = 0; row < qr.size; row++) {
+    for (let col = 0; col < qr.size; col++) {
+      if (!qr.get(row, col)) continue;
+      for (let line = 0; line < scale; line++) {
+        const offset = (top + row * scale + line) * width + left + col * scale;
+        pixels.fill(16, offset, offset + scale);
+      }
+    }
+  }
+  const header = Buffer.from('YUV4MPEG2 W640 H480 F15:1 Ip A1:1 C420\nFRAME\n');
+  await writeFile(cameraFile, Buffer.concat([header, pixels]));
+
+  const { driver } = await startBrowser(t, cameraFile);
+  t.after(() => rm(fixtures, { recursive: true, force: true }));
+  await signIn(driver, accounts.commuter);
+  await driver.executeScript(() => {
+    const devices = navigator.mediaDevices;
+    const open = devices.getUserMedia.bind(devices);
+    window.qaVideoConstraints = [];
+    devices.getUserMedia = (constraints) => {
+      window.qaVideoConstraints.push(constraints.video);
+      if (constraints.video.facingMode) {
+        return Promise.reject(new DOMException('No rear camera', 'OverconstrainedError'));
+      }
+      return open(constraints);
+    };
+  });
+  await (await visible(driver, By.css('[data-tour="nav-scan"]'))).click();
+  const verified = By.xpath('//p[normalize-space(.)="Verified Driver"]');
+  const result = await visible(driver, verified, 15000);
+  assert.equal(await result.findElement(By.xpath('following-sibling::p')).getText(), profile.fullName);
+  assert.deepEqual(await driver.executeScript(() => window.qaVideoConstraints), [
+    { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } },
+    {},
+  ]);
+
+  const search = await visible(driver, By.css('[data-tour="manual-search"] input'));
+  const noMatch = By.xpath('//*[@role="status" and contains(., "No matching drivers or vehicles found")]');
+  async function searchFor(query) {
+    await search.click();
+    await search.sendKeys(Key.chord(Key.CONTROL, 'a'), query, Key.ENTER);
+  }
+  for (const query of [profile.fullName, profile.bodyNumber, profile.plateNumber]) {
+    await searchFor('unknown vehicle ' + randomUUID());
+    await visible(driver, noMatch);
+    await searchFor(query);
+    const choice = By.xpath('//button[@aria-pressed and contains(., "' + profile.plateNumber + '")]');
+    const match = await driver.wait(async () => (await driver.findElements(verified))[0]
+      || (await driver.findElements(choice))[0], 10000, 'Expected a result for ' + query);
+    if (await match.getTagName() === 'button') await match.click();
+    const details = await visible(driver, verified);
+    assert.equal(await details.findElement(By.xpath('following-sibling::p')).getText(), profile.fullName);
+    const plate = await visible(driver, By.xpath('//p[normalize-space(.)="Plate Number"]/following-sibling::p'));
+    assert.equal(await plate.getText(), profile.plateNumber);
+  }
+
+  await searchFor('unknown vehicle ' + randomUUID());
+  await visible(driver, noMatch);
+  await driver.findElement(By.css('.tab-content.active input[type="file"]')).sendKeys(photo);
+  assert.equal(await (await visible(driver, verified, 15000)).isDisplayed(), true);
+});
+
 test('the deployment frontend restores sign-in and renders map tiles in both themes', async (t) => {
   const browser = await startBrowser(t);
   const { driver } = browser;
@@ -172,7 +258,7 @@ test('location search keeps the newest results and supports landmarks and map pi
   await signIn(driver, accounts.commuter);
   await driver.executeScript(() => {
     const appFetch = window.fetch.bind(window);
-    window.qaLocations = { queries: [], routes: [] };
+    window.qaLocations = { queries: [], routes: [], reverse: [] };
     const json = (body, status = 200) => Response.json(body, { status });
     const place = (name, city, lat, lon) => ({
       properties: { formatted: name + ', ' + city + ', Batangas', name, city, state: 'Batangas', lat, lon },
@@ -198,7 +284,7 @@ test('location search keeps the newest results and supports landmarks and map pi
         return Promise.resolve(json({ features: [] }));
       }
       if (url.pathname === '/api/geocode/reverse') {
-        return Promise.resolve(json({ code: 'GEOCODING_UNAVAILABLE' }, 503));
+        return new Promise((resolve) => window.qaLocations.reverse.push(resolve));
       }
       if (url.pathname === '/api/route') {
         const query = Object.fromEntries(url.searchParams);
@@ -252,11 +338,20 @@ test('location search keeps the newest results and supports landmarks and map pi
   const route = await driver.wait(() => driver.executeScript(() => window.qaLocations.routes.at(-1) || null), 5000);
   assert.equal(Number(route.startLat), 14.07068);
   assert.equal(Number(route.startLng), 120.63089);
+  await driver.executeScript(() => {
+    window.qaLocations.reverse[0](Response.json({ features: [{ properties: { formatted: 'Resolved destination, Nasugbu' } }] }));
+  });
+  await driver.wait(async () => (await driver.findElement(destination).getText()).includes('Resolved destination'), 5000);
 
   await (await visible(driver, pickup)).click();
   await (await visible(driver, chooseMap)).click();
   await (await visible(driver, confirmPin)).click();
   await driver.wait(async () => /^-?\d+\.\d+, -?\d+\.\d+$/.test(await (await driver.findElement(pickup)).getText()), 5000);
+  await driver.executeAsyncScript((done) => {
+    window.qaLocations.reverse[1](Response.json({ features: [], source: 'coordinates' }));
+    requestAnimationFrame(() => done());
+  });
+  assert.match(await (await driver.findElement(pickup)).getText(), /^-?\d+\.\d+, -?\d+\.\d+$/);
 });
 
 test('a GPS-denied commuter can adjust a pickup, see route estimates, and book the quoted fare', async (t) => {
@@ -301,13 +396,22 @@ test('a GPS-denied commuter can adjust a pickup, see route estimates, and book t
   await (await visible(driver, gps)).click();
   await visible(driver, By.xpath('//*[@role="status" and contains(., "Location access is off")]'));
   await driver.executeScript(() => {
+    window.qaLocationAccuracy = [];
     Object.defineProperty(navigator, 'geolocation', { value: {
-      getCurrentPosition: (resolve) => resolve({ coords: { latitude: 14.068, longitude: 120.632, accuracy: 180 } }),
+      getCurrentPosition: (resolve, reject, options) => {
+        window.qaLocationAccuracy.push(options.enableHighAccuracy);
+        if (options.enableHighAccuracy) {
+          reject({ code: 2 });
+        } else {
+          resolve({ coords: { latitude: 14.068, longitude: 120.632, accuracy: 180 } });
+        }
+      },
     } });
   });
   await (await visible(driver, gps)).click();
   const warning = By.xpath('//*[@role="status" and contains(., "±180 m")]');
   await visible(driver, warning);
+  assert.deepEqual(await driver.executeScript(() => window.qaLocationAccuracy), [true, false]);
   await (await visible(driver, adjustPickup)).click();
   await (await visible(driver, confirm)).click();
   await driver.wait(async () => (await driver.findElements(warning)).length === 0, 5000);

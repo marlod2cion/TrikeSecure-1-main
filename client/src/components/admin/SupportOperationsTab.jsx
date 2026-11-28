@@ -43,6 +43,7 @@ function MapServices({ dm, panel, control }) {
                 <p className="mt-1 text-sm">
                   {last ? 'Last request · ' + outcomeLabels[last.outcome] + ' · ' + last.durationMs + ' ms · ' + new Date(last.at).toLocaleTimeString() : 'No requests yet'}
                 </p>
+                {last?.upstreamStatus && <p className="mt-1 text-xs">Provider HTTP {last.upstreamStatus}</p>}
                 <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-xs sm:grid-cols-3">
                   {Object.entries(counts).filter(([outcome]) => provider === 'geoapify' ? outcome !== 'noRoute' : outcome !== 'unconfigured').map(([outcome, count]) => (
                     <div key={outcome}><dt>{outcomeLabels[outcome]}</dt><dd className="font-bold tabular-nums">{count}</dd></div>

@@ -731,6 +731,9 @@ body.dark-mode .v-pin-btn-cancel:hover {
 }
 
 #commuter-qr-reader {
+  position: absolute !important;
+  display: grid;
+  place-items: center;
   width: 100% !important;
   height: 100% !important;
   border: 0 !important;
@@ -739,14 +742,19 @@ body.dark-mode .v-pin-btn-cancel:hover {
   background: #111827;
 }
 
-#commuter-qr-reader video,
-#commuter-qr-reader canvas {
-  width: 100% !important;
-  height: 100% !important;
-  object-fit: cover !important;
+#commuter-qr-reader video {
+  width: auto !important;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
   border-radius: inherit;
-  display: block !important;
-  opacity: 1 !important;
+}
+
+@media (min-width: 900px) and (pointer: fine) {
+  .v-scanner-box {
+    aspect-ratio: 4 / 3;
+    max-width: 360px;
+  }
 }
 
 #commuter-qr-reader__scan_region {

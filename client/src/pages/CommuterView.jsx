@@ -17,8 +17,8 @@ import CommuterOnboardingTour from '../components/commuter/CommuterOnboardingTou
 import BookingTripPreview from '../components/commuter/BookingTripPreview';
 import SOSButton from '../components/SOSButton';
 import { sosStatusLabels } from '../utils/sosStatus';
-import { getDriverByQr, logout, bookRide, cancelRide, getActiveRide, getRideStatus, getProfile, updateProfile, updatePassword, searchDriversByBodyNumber, submitComplaint, getRideHistory, getComplaintHistory, getSOSHistory, submitRating, getRideQuote } from '../services/api';
-import { getPickupPosition, PICKUP_ACCURACY_METERS, reverseLocationLabel, tripKey } from '../services/locations';
+import { getDriverByQr, searchScanVehicles, logout, bookRide, cancelRide, getActiveRide, getRideStatus, getProfile, updateProfile, updatePassword, searchDriversByBodyNumber, submitComplaint, getRideHistory, getComplaintHistory, getSOSHistory, submitRating, getRideQuote } from '../services/api';
+import { coordinateLabel, getPickupPosition, PICKUP_ACCURACY_METERS, reverseLocationLabel, tripKey } from '../services/locations';
 import { nasugbuPlaces } from '../data/nasugbuPlaces';
 import { driverLocationState, useLocationClock } from '../utils/driverLocation';
 import {
@@ -67,7 +67,7 @@ function RideCompletionModal({ ride, onClose }) {
         <h3 className="text-2xl font-black tracking-tight text-gray-900">You have arrived!</h3>
         <p className="mt-2 text-sm font-bold text-gray-500 mb-6">Thank you for riding with TrikeSecure.</p>
 
-        {ride?.fareAmount && (
+        {ride?.fareAmount != null && (
           <div className="mb-6 rounded-2xl bg-emerald-50 py-3">
             <p className="text-[10px] font-black uppercase tracking-widest text-emerald-600">Calculated Fare</p>
             <p className="mt-1 text-3xl font-black text-emerald-700">₱{Number(ride.fareAmount).toFixed(2)}</p>
@@ -601,7 +601,8 @@ function DriverScanReviewForm({ scanResult, onClose, onToast }) {
 }
 
 export default function CommuterView({ mapRef }) {
-  const { t, lang, setView, currentUser, setCurrentUser, pinTarget, setPinTarget, userPickup, setUserPickup, destination, setDestination, destinationPin, setDestinationPin, bookingRoute, liveLocation, isMapMoving, darkMode, activeCommuterRide, setActiveCommuterRide, resetThemeForLogout } = useApp();
+  const { t, lang, setView, currentUser, setCurrentUser, pinTarget, setPinTarget, userPickup, setUserPickup, destination: savedDestination, setDestination, destinationPin, setDestinationPin, bookingRoute, liveLocation, isMapMoving, darkMode, activeCommuterRide, setActiveCommuterRide, resetThemeForLogout } = useApp();
+  const destination = destinationPin?.label || savedDestination;
   const [activeTab, setActiveTab] = useState('ride');
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [fareQuote, setFareQuote] = useState(null);
@@ -614,6 +615,7 @@ export default function CommuterView({ mapRef }) {
   const [plateSearchQuery, setPlateSearchQuery] = useState('');
   const [plateSearchResults, setPlateSearchResults] = useState([]);
   const [plateSearchLoading, setPlateSearchLoading] = useState(false);
+  const [plateSearchError, setPlateSearchError] = useState('');
   const [selectedTricycle, setSelectedTricycle] = useState(null);
   const [showPlateModal, setShowPlateModal] = useState(false);
   const [completedRideData, setCompletedRideData] = useState(null);
@@ -647,7 +649,7 @@ export default function CommuterView({ mapRef }) {
       return () => clearTimeout(timer);
     }
   }, [toast]);
-  const plateSearchTimeoutRef = useRef(null);
+  const plateBlurTimeoutRef = useRef(null);
   const plateDropdownRef = useRef(null);
   const [scanStatus, setScanStatus] = useState('idle');
   const [cameraError, setCameraError] = useState('');
@@ -655,16 +657,15 @@ export default function CommuterView({ mapRef }) {
   const [scanInput, setScanInput] = useState('');
   const [scanLoading, setScanLoading] = useState(false);
   const [scanResult, setScanResult] = useState(null);
+  const [scanMatches, setScanMatches] = useState([]);
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [cameras, setCameras] = useState([]);
   const [selectedCameraId, setSelectedCameraId] = useState(null);
   const [scanRefreshKey, setScanRefreshKey] = useState(0);
-  const pinConfirmationRef = useRef(null);
+  const pinLabelRequestsRef = useRef({});
   const gpsRequestRef = useRef(null);
   const scannerCleanupRef = useRef(Promise.resolve());
   const scanPendingRef = useRef(false);
-  const scanInputEditedRef = useRef(false);
-  const [confirmingPin, setConfirmingPin] = useState(false);
   const [bookingStatus, setBookingStatus] = useState(null); // null | 'searching' | 'active'
   const [activeRideId, setActiveRideId] = useState(null); // request_id of in-progress booking
   const [activeRide, setActiveRide] = useState(null);
@@ -778,32 +779,34 @@ export default function CommuterView({ mapRef }) {
     };
   }, [bookingPreviewKey, quoteAttempt, pickupLat, pickupLng, dropoffLat, dropoffLng]);
 
-  // Debounced plate number search
   useEffect(() => {
-    if (plateSearchTimeoutRef.current) {
-      clearTimeout(plateSearchTimeoutRef.current);
-    }
+    const query = plateSearchQuery.trim();
+    setPlateSearchResults([]);
+    setPlateSearchError('');
+    setExpandedPlateIndex(-1);
+    setPlateSearchLoading(query.length >= 2);
+    if (query.length < 2) return;
 
-    if (plateSearchQuery.trim().length < 2) {
-      setPlateSearchResults([]);
-      setPlateSearchLoading(false);
-      return;
-    }
-
-    setPlateSearchLoading(true);
-
-    plateSearchTimeoutRef.current = setTimeout(async () => {
-      const result = await searchDriversByBodyNumber(plateSearchQuery.trim());
-      setPlateSearchResults(result?.drivers || []);
-      setPlateSearchLoading(false);
-    }, 300);
-
-    return () => {
-      if (plateSearchTimeoutRef.current) {
-        clearTimeout(plateSearchTimeoutRef.current);
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const result = await searchDriversByBodyNumber(query, controller.signal);
+        if (controller.signal.aborted) return;
+        setPlateSearchResults(result?.drivers || []);
+        setPlateSearchError(result?.message || '');
+      } catch {
+        if (!controller.signal.aborted) setPlateSearchError('Unable to search right now. Try again.');
+      } finally {
+        if (!controller.signal.aborted) setPlateSearchLoading(false);
       }
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
     };
   }, [plateSearchQuery]);
+
+  useEffect(() => () => clearTimeout(plateBlurTimeoutRef.current), []);
 
   function confirmTricycle() {
     setIsModalClosing(true);
@@ -1035,10 +1038,19 @@ export default function CommuterView({ mapRef }) {
     };
   }, [activeRideId, applyRideState]);
 
-  useEffect(() => () => {
-    pinConfirmationRef.current?.abort();
-    gpsRequestRef.current?.abort();
+  useEffect(() => {
+    const pinLabelRequests = pinLabelRequestsRef.current;
+    return () => {
+      Object.values(pinLabelRequests).forEach((request) => request.abort());
+      gpsRequestRef.current?.abort();
+    };
   }, []);
+
+  async function updatePinLabel(selection, setPin, signal) {
+    const label = await reverseLocationLabel(selection.lat, selection.lng, { lang, signal });
+    if (signal.aborted || label === selection.label) return;
+    setPin((current) => current === selection ? { ...selection, label } : current);
+  }
 
   async function useCurrentLocation() {
     gpsRequestRef.current?.abort();
@@ -1048,12 +1060,19 @@ export default function CommuterView({ mapRef }) {
     setGpsError('');
     try {
       const { lat, lng, accuracy } = await getPickupPosition(liveLocation, controller.signal);
-      const label = await reverseLocationLabel(lat, lng, { lang, signal: controller.signal });
       if (controller.signal.aborted) return;
-      setUserPickup({ lat, lng, label, fromGps: true, accuracy });
+      const pickup = { lat, lng, label: coordinateLabel(lat, lng), fromGps: true, accuracy };
+      setUserPickup(pickup);
+      setGpsLoading(false);
       mapRef.current?.setView([lat, lng], Math.max(mapRef.current.getZoom(), 15));
+      await updatePinLabel(pickup, setUserPickup, controller.signal);
     } catch (error) {
-      if (!controller.signal.aborted) setGpsError(error?.code === 1 ? 'commuter-gps-denied' : 'commuter-gps-unavailable');
+      if (!controller.signal.aborted) {
+        const message = window.isSecureContext
+          ? (error?.code === 1 ? 'commuter-gps-denied' : 'commuter-gps-unavailable')
+          : 'commuter-gps-insecure';
+        setGpsError(message);
+      }
     } finally {
       if (gpsRequestRef.current === controller) {
         gpsRequestRef.current = null;
@@ -1084,28 +1103,30 @@ export default function CommuterView({ mapRef }) {
   }
 
   function cancelMapPin() {
-    pinConfirmationRef.current?.abort();
-    pinConfirmationRef.current = null;
-    setConfirmingPin(false);
     setPinTarget(null);
   }
 
-  async function confirmCenterPin() {
-    if (!mapRef.current || !pinTarget || pinConfirmationRef.current) return;
+  function confirmCenterPin() {
+    if (!mapRef.current || !pinTarget) return;
     const { lat, lng } = mapRef.current.getCenter().wrap();
-    const controller = new AbortController();
-    pinConfirmationRef.current = controller;
-    setConfirmingPin(true);
-    const label = await reverseLocationLabel(lat, lng, { lang, signal: controller.signal });
-    if (controller.signal.aborted) return;
-    if (pinTarget === 'from') {
-      setUserPickup({ lat, lng, label });
+    const selection = { lat, lng, label: coordinateLabel(lat, lng) };
+    const target = pinTarget;
+    const setPin = target === 'from' ? setUserPickup : setDestinationPin;
+    setPin(selection);
+    if (target === 'from') {
       setGpsError('');
     } else {
-      setDestination(label);
-      setDestinationPin({ lat, lng, label });
+      setDestination(selection.label);
     }
     cancelMapPin();
+
+    const requests = pinLabelRequestsRef.current;
+    requests[target]?.abort();
+    const controller = new AbortController();
+    requests[target] = controller;
+    void updatePinLabel(selection, setPin, controller.signal).finally(() => {
+      if (requests[target] === controller) delete requests[target];
+    });
   }
 
   function clearPickup() {
@@ -1152,25 +1173,49 @@ export default function CommuterView({ mapRef }) {
     setScanRefreshKey((key) => key + 1);
   }
 
-  const fetchScanResult = useCallback(async (rawValue) => {
-    const code = (rawValue || '').trim();
-    if (!code || scanPendingRef.current) return;
+  const fetchScanResult = useCallback(async (value, method = 'search') => {
+    if (scanPendingRef.current || !value) return;
 
     scanPendingRef.current = true;
     setScanLoading(true);
     setScanError('');
+    setScanResult(null);
+    setScanMatches([]);
     try {
+      if (method === 'search') {
+        const data = await searchScanVehicles(value);
+        const matches = data?.vehicles || [];
+        setScanMatches(matches);
+        setScanResult(matches.length === 1 ? matches[0] : null);
+        if (!matches.length) setScanError(data?.message || 'No matching drivers or vehicles found.');
+        return;
+      }
+
+      let code = value;
+      if (method === 'photo') {
+        const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
+        const reader = new Html5Qrcode('commuter-qr-photo-reader', {
+          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+          verbose: false,
+        });
+        try {
+          code = await reader.scanFile(value, false);
+        } catch {
+          setScanError('No readable QR code found in that image. Try a clear photo of the code.');
+          return;
+        } finally {
+          reader.clear();
+        }
+      }
+
       const data = await getDriverByQr(code);
       if (data?.tricycleId) {
         setScanResult(data);
-        if (!scanInputEditedRef.current) setScanInput(code);
-        return;
+      } else {
+        setScanError(data?.message || 'Unable to find this QR code.');
       }
-      setScanResult(null);
-      setScanError(data?.message || 'Unable to find this QR code.');
     } catch {
-      setScanResult(null);
-      setScanError('Unable to check this code. Check your connection and try again.');
+      setScanError('Unable to check this record. Check your connection and try again.');
     } finally {
       scanPendingRef.current = false;
       setScanLoading(false);
@@ -1197,30 +1242,40 @@ export default function CommuterView({ mapRef }) {
     let cancelled = false;
     let scanner;
     let started = false;
-    let locked = false;
-    let unlockTimer;
+    let lastCode;
     const cameraTimer = setTimeout(() => {
       setScanStatus('waiting');
-      setCameraError('Check the camera permission prompt in your browser. You can also search by body number below.');
+      setCameraError('Check the camera permission prompt in your browser. You can also upload a QR photo or search below.');
     }, 6000);
 
     async function startScanner() {
       if (cancelled) return;
-      const { Html5Qrcode } = await import('html5-qrcode');
+      const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
       if (cancelled) return;
 
-      scanner = new Html5Qrcode('commuter-qr-reader');
-      await scanner.start(
-        selectedCameraId || { facingMode: 'environment' },
-        { fps: 10, qrbox: { width: 220, height: 220 } },
-        async (decodedText) => {
-          if (cancelled || locked || scanPendingRef.current) return;
-          locked = true;
-          await fetchScanResult(decodedText);
-          if (!cancelled) unlockTimer = setTimeout(() => { locked = false; }, 1500);
-        },
-        () => {}
-      );
+      scanner = new Html5Qrcode('commuter-qr-reader', {
+        formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+        verbose: false,
+      });
+      function onDecoded(decodedText) {
+        if (cancelled || scanPendingRef.current || decodedText === lastCode) return;
+        lastCode = decodedText;
+        void fetchScanResult(decodedText, 'camera');
+      }
+
+      const camera = selectedCameraId || { facingMode: 'environment' };
+      const videoConstraints = selectedCameraId
+        ? { deviceId: { exact: selectedCameraId } }
+        : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } };
+
+      try {
+        await scanner.start(camera, { fps: 10, videoConstraints }, onDecoded, () => {});
+      } catch (error) {
+        if (cancelled || selectedCameraId || !/OverconstrainedError|ConstraintNotSatisfiedError|NotFoundError|DevicesNotFoundError|NotReadableError|TrackStartError/i.test(String(error))) {
+          throw error;
+        }
+        await scanner.start(camera, { fps: 10, videoConstraints: {} }, onDecoded, () => {});
+      }
       started = true;
       if (cancelled) return;
       setCameraError('');
@@ -1233,7 +1288,6 @@ export default function CommuterView({ mapRef }) {
     }
 
     async function stopScanner() {
-      clearTimeout(unlockTimer);
       if (!scanner) return;
       try {
         if (started) {
@@ -1266,13 +1320,13 @@ export default function CommuterView({ mapRef }) {
       setScanStatus('error');
       const reason = String(error);
       if (/NotAllowedError|PermissionDeniedError|SecurityError/i.test(reason)) {
-        setCameraError('Camera access is blocked. Allow camera access in your browser, then refresh the camera.');
-      } else if (/NotFoundError|DevicesNotFoundError|OverconstrainedError/i.test(reason)) {
-        setCameraError('No usable camera was found. Connect a camera or search by body number below.');
+        setCameraError('Camera access is blocked. Allow this site to use the camera in your browser and check your device settings, then refresh the camera.');
+      } else if (/NotFoundError|DevicesNotFoundError|OverconstrainedError|ConstraintNotSatisfiedError/i.test(reason)) {
+        setCameraError('No usable camera was found. Check that your webcam is enabled, or upload a QR photo.');
       } else if (/NotReadableError|TrackStartError/i.test(reason)) {
         setCameraError('The camera is unavailable. Close other apps using it and try again.');
       } else {
-        setCameraError('Unable to start the camera. Refresh it or search by body number below.');
+        setCameraError('Unable to start the camera. Refresh it, upload a QR photo, or search below.');
       }
     }).finally(() => clearTimeout(cameraTimer));
 
@@ -1604,15 +1658,9 @@ export default function CommuterView({ mapRef }) {
             </button>
             <button
               onClick={confirmCenterPin}
-              disabled={confirmingPin}
               className="v-pin-btn-confirm"
             >
-              {confirmingPin ? (
-                <>
-                  <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  <span>{t('commuter-getting-location')}</span>
-                </>
-              ) : t('commuter-search-confirm-pin')}
+              {t('commuter-search-confirm-pin')}
             </button>
           </div>
         </>
@@ -1820,31 +1868,70 @@ export default function CommuterView({ mapRef }) {
               </div>
             )}
             {cameraError && <p role="status" className="text-xs font-bold text-red-500 mt-1.5 text-center">{cameraError}</p>}
-            {scanError && <p className="text-xs font-bold text-red-500 mt-1.5 text-center">⚠ {scanError}</p>}
           </div>
 
-          {/* Manual input */}
-          <div className="v-anim v-anim--3 v-input-wrap shadow-sm mb-5" data-tour="manual-search">
-            <Hash className="v-input-icon w-5 h-5" />
+          <div id="commuter-qr-photo-reader" hidden />
+          <label className="v-anim v-anim--3 mx-auto mb-4 flex w-fit cursor-pointer items-center gap-2 rounded-xl border border-gray-400/50 px-4 py-2 text-xs font-bold focus-within:ring-2 focus-within:ring-blue-500">
+            <Camera size={16} />
+            {t('commuter-qr-photo')}
             <input
-              type="text"
-              placeholder={t('commuter-body-scan-placeholder')}
-              className="!pr-24"
-              value={scanInput}
-              onChange={(e) => {
-                scanInputEditedRef.current = true;
-                setScanInput(e.target.value);
+              type="file"
+              accept="image/*"
+              className="sr-only"
+              disabled={scanLoading}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) void fetchScanResult(file, 'photo');
               }}
             />
+          </label>
+
+          <form
+            className="v-anim v-anim--3 v-input-wrap shadow-sm mb-3"
+            data-tour="manual-search"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void fetchScanResult(scanInput.trim());
+            }}
+          >
+            <Hash className="v-input-icon w-5 h-5" />
+            <input
+              type="search"
+              aria-label={t('commuter-scan-search-label')}
+              placeholder={t('commuter-scan-search-placeholder')}
+              maxLength={255}
+              className="!pr-24"
+              value={scanInput}
+              onChange={(event) => setScanInput(event.target.value)}
+            />
             <button
-              type="button"
-              onClick={() => fetchScanResult(scanInput)}
+              type="submit"
               disabled={scanLoading || !scanInput.trim()}
               className="absolute right-2 top-2 bottom-2 bg-gray-900 text-white px-5 rounded-xl font-bold text-xs btn-press disabled:opacity-40"
             >
-              {scanLoading ? 'Checking…' : t('commuter-search')}
+              {scanLoading ? 'Checking...' : t('commuter-search')}
             </button>
-          </div>
+          </form>
+
+          {scanError && <p role="status" className="mb-3 text-center text-xs font-bold text-red-500">{scanError}</p>}
+          {scanMatches.length > 1 && (
+            <ul aria-label={t('commuter-scan-search-label')} className="mb-4 space-y-2">
+              {scanMatches.map((match) => (
+                <li key={match.tricycleId}>
+                  <button
+                    type="button"
+                    aria-pressed={scanResult?.tricycleId === match.tricycleId}
+                    onClick={() => setScanResult(match)}
+                    className="w-full rounded-xl border border-gray-400/40 px-4 py-2 text-left text-sm aria-pressed:border-emerald-500"
+                  >
+                    <span className="block font-bold">{match.driver.fullName}</span>
+                    <span>{[match.bodyNumber, match.plateNumber, match.todaName].filter(Boolean).join(' / ')}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
 
           {/* Driver details card */}
           {scanResult && (
@@ -1855,16 +1942,16 @@ export default function CommuterView({ mapRef }) {
                   <ShieldCheck size={20} className="text-emerald-400" />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Verified Driver</p>
+                  <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">{scanResult.verified ? 'Verified Driver' : 'Driver and vehicle'}</p>
                   <p className="text-sm font-black text-white truncate">{scanResult.driver.fullName}</p>
                 </div>
                 {/* Status badge */}
                 <span className={`shrink-0 text-[9px] font-black uppercase px-2.5 py-1 rounded-full ${
-                  scanResult.tricycleStatus === 'approved'
+                  scanResult.verified
                     ? 'bg-emerald-900/60 text-emerald-400'
                     : 'bg-red-900/60 text-red-400'
                 }`}>
-                  {scanResult.tricycleStatus}
+                  {scanResult.tricycleStatus === 'approved' && !scanResult.verified ? 'Unverified' : scanResult.tricycleStatus}
                 </span>
               </div>
 
@@ -1876,6 +1963,7 @@ export default function CommuterView({ mapRef }) {
                   {[
                     { icon: <Truck size={14} />, label: 'Body Number', value: scanResult.bodyNumber },
                     { icon: <CarFront size={14} />, label: 'Plate Number', value: scanResult.plateNumber || '--' },
+                    { icon: <CarFront size={14} />, label: 'Vehicle', value: [scanResult.makeModel, scanResult.color].filter(Boolean).join(' / ') || '--' },
                     { icon: <Users2 size={14} />, label: 'TODA', value: scanResult.todaName || '--' },
                     { icon: <Hash size={14} />, label: 'LGU Reference', value: scanResult.lguReferenceNo || '--' },
                   ].map(({ icon, label, value }) => (
@@ -1924,6 +2012,8 @@ export default function CommuterView({ mapRef }) {
                         tricycleId: scanResult.tricycleId,
                         driverId: scanResult.driver.id,
                         bodyNumber: scanResult.bodyNumber,
+                        makeModel: scanResult.makeModel,
+                        color: scanResult.color,
                         todaName: scanResult.todaName,
                         lguReferenceNo: scanResult.lguReferenceNo,
                       });
@@ -2086,11 +2176,14 @@ export default function CommuterView({ mapRef }) {
                     type="text"
                     value={selectedTricycle ? selectedTricycle.plateNumber : plateSearchQuery}
                     onChange={(e) => setPlateSearchQuery(e.target.value)}
-                    onFocus={() => setPlateSearchFocused(true)}
+                    onFocus={() => {
+                      clearTimeout(plateBlurTimeoutRef.current);
+                      setPlateSearchFocused(true);
+                    }}
                     onBlur={() => {
                       if (plateDropdownRef.current?.contains(document.activeElement)) return;
-                      if (plateSearchTimeoutRef.current) clearTimeout(plateSearchTimeoutRef.current);
-                      plateSearchTimeoutRef.current = setTimeout(() => setPlateSearchFocused(false), 200);
+                      if (plateBlurTimeoutRef.current) clearTimeout(plateBlurTimeoutRef.current);
+                      plateBlurTimeoutRef.current = setTimeout(() => setPlateSearchFocused(false), 200);
                     }}
                     placeholder={t('commuter-plate-placeholder')}
                     disabled={!!selectedTricycle}
@@ -2125,6 +2218,8 @@ export default function CommuterView({ mapRef }) {
                     >
                       {plateSearchLoading ? (
                         <li className="px-4 py-2 text-xs text-gray-400 font-medium">Searching...</li>
+                      ) : plateSearchError ? (
+                        <li role="status" className="px-4 py-2 text-xs font-medium text-red-500">{plateSearchError}</li>
                       ) : plateSearchResults.length === 0 ? (
                         <li className="px-4 py-2 text-xs text-gray-400 font-medium">No tricycles found</li>
                       ) : (
@@ -2435,7 +2530,7 @@ export default function CommuterView({ mapRef }) {
                               {t('commuter-driver-label')} {ride.driver.name} {ride.driver.plateNumber ? `• ${ride.driver.plateNumber}` : ''}
                             </p>
                           )}
-                          {ride.fareAmount > 0 && (
+                          {ride.fareAmount != null && (
                             <p className={`text-xs font-black mt-1 ${darkMode ? 'text-emerald-400' : 'text-emerald-600'}`}>₱{Number(ride.fareAmount).toFixed(2)}</p>
                           )}
                         </div>

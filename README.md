@@ -72,7 +72,7 @@ Copy-Item server/.env.example server/.env
 Copy-Item client/.env.example client/.env
 ```
 
-Edit `server/.env` with your database credentials and a strong, unique `SESSION_SECRET`. The default local database name is `trikesec`. The client template sets `VITE_API_URL=http://localhost:5000/api`.
+Edit `server/.env` with your database credentials and a strong, unique `SESSION_SECRET`. The default local database name is `trikesec`. The client template uses `VITE_API_URL=/api`. Vite proxies requests to the local Express server, and production serves the frontend and API on the same origin.
 
 ### 3. Initialize a fresh local database
 
@@ -165,7 +165,7 @@ Map tiles, Geoapify search, OSRM routing, and fuel-price retrieval require exter
 
 Location search and route requests require an active session. Production rate limits apply to map calls, support case submissions, driver searches, and account changes. Changing the sign-in email or password requires the current password and signs out other sessions. Users with an older session will sign in again after this update.
 
-Location search prioritizes Nasugbu and shows verified local landmarks while Geoapify is unavailable. Riders can also choose a pickup or destination on the map. Search accepts 2–160 characters and a result limit of 1–10. A successful empty search returns an empty feature collection. Provider failures return `GEOCODING_UNAVAILABLE` with a 5xx status. Reverse geocoding can fall back to coordinate labels in the app, and the route API accepts up to 16 valid waypoints.
+Location search prioritizes Nasugbu and shows verified local landmarks while Geoapify is unavailable. Riders can also choose a pickup or destination on the map. Search accepts 2–160 characters and a result limit of 1–10. A successful empty search returns an empty feature collection. Address search reports `GEOCODING_UNAVAILABLE` when Geoapify fails. Reverse geocoding returns `source: "coordinates"` with an empty feature collection when Geoapify is unconfigured or unavailable. Pickup and destination pins are usable immediately, and an address replaces the coordinate label when available. The route API accepts up to 16 valid waypoints.
 
 The route API returns geometry, route type, and distance in meters. It returns estimated travel time in seconds for road routes and `null` for the straight-line fallback. Commuter booking uses `POST /api/rides/quote` to preview the server-calculated fare. A quote is valid for five minutes and applies to the commuter and the selected pickup and dropoff coordinates. Fare rules continue to use straight-line distance.
 

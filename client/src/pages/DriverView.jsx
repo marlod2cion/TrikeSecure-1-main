@@ -424,7 +424,7 @@ function DriverQrTab({ profile, darkMode }) {
   const [qrDataUrl, setQrDataUrl] = useState(null);
   const [downloading, setDownloading] = useState(false);
 
-  const qrValue      = profile?.qrCodeValue;
+  const qrValue      = profile?.qrCodeValue || (profile?.canOperate ? profile.bodyNumber : null);
   const fullName     = profile?.fullName || 'Driver';
   const plateNumber  = profile?.plateNumber || '--';
   const lguRef       = profile?.lguReferenceNo || '--';

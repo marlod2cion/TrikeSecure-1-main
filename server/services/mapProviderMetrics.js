@@ -7,13 +7,14 @@ function createMapProviderMetrics() {
   }));
 
   return {
-    record(provider, outcome, startedAt) {
+    record(provider, outcome, startedAt, upstreamStatus) {
       const entry = providers.find((item) => item.provider === provider);
       entry.counts[outcome] += 1;
       entry.last = {
         outcome,
         at: new Date().toISOString(),
         durationMs: Math.round(performance.now() - startedAt),
+        ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
       };
     },
     snapshot() {

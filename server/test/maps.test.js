@@ -14,7 +14,7 @@ async function mapsApi(t, options) {
   const origin = 'http://127.0.0.1:' + server.address().port;
   return async (route) => {
     const response = await fetch(origin + '/api' + route, { signal: AbortSignal.timeout(3000) });
-    return { status: response.status, body: await response.json() };
+    return { status: response.status, body: await response.json(), cacheControl: response.headers.get('cache-control') };
   };
 }
 
@@ -40,7 +40,7 @@ test('map search validates input and prioritizes Nasugbu while preserving empty 
   assert.equal(requests.length, 0);
 
   const search = await call('/geocode/search?text=+Public+Market+&lang=tl&limit=3&bias=proximity:1,0');
-  assert.deepEqual(search, { status: 200, body: { type: 'FeatureCollection', features: [] } });
+  assert.deepEqual(search, { status: 200, body: { type: 'FeatureCollection', features: [] }, cacheControl: null });
   const params = requests[0].searchParams;
   assert.equal(params.get('text'), 'Public Market');
   assert.equal(params.get('lang'), 'tl');
@@ -77,6 +77,62 @@ test('geocoding distinguishes provider failure, quota, and timeout', async (t) =
   assert.deepEqual(geoapify.counts, { success: 0, noRoute: 0, failure: 1, timeout: 1, rateLimited: 1, unconfigured: 0 });
   assert.equal(geoapify.last.outcome, 'timeout');
   assert.deepEqual(Object.keys(geoapify.last).sort(), ['at', 'durationMs', 'outcome']);
+});
+
+test('reverse geocoding keeps the pin during upstream quota errors and resumes after Retry-After', async (t) => {
+  const metrics = createMapProviderMetrics();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let count = 0;
+  const address = { properties: { formatted: 'Nasugbu Public Market', lat: 14.07068, lon: 120.63089 } };
+  const call = await mapsApi(t, {
+    metrics,
+    geoapifyKey: ' synthetic ',
+    fetchProvider: async (url) => {
+      assert.equal(new URL(url).searchParams.get('apiKey'), 'synthetic');
+      count++;
+      return count === 1 ? new Response(null, { status: 429, headers: { 'Retry-After': '20' } })
+        : Response.json({ features: [address] });
+    },
+  });
+
+  const path = '/geocode/reverse?lat=14.07068&lon=120.63089';
+  const fallback = { status: 200, body: { type: 'FeatureCollection', features: [], source: 'coordinates' }, cacheControl: 'no-store' };
+  assert.deepEqual(await call(path), fallback);
+  now += 19_000;
+  assert.deepEqual(await call(path + '&lang=tl'), fallback);
+  assert.equal(count, 1);
+  const geoapify = metrics.snapshot().providers[0];
+  assert.equal(geoapify.last.outcome, 'rateLimited');
+  assert.equal(geoapify.last.upstreamStatus, 429);
+  assert.equal(geoapify.counts.rateLimited, 1);
+  now += 1_000;
+  assert.deepEqual(await call(path), { status: 200, body: { type: 'FeatureCollection', features: [address] }, cacheControl: 'no-store' });
+});
+
+test('reverse geocoding falls back with a missing key, a rejected key, a service failure, or a timeout', async (t) => {
+  const path = '/geocode/reverse?lat=14&lon=120';
+  for (const [expected, status] of [['unconfigured'], ['failure', 403], ['failure', 503], ['timeout']]) {
+    const metrics = createMapProviderMetrics();
+    const call = await mapsApi(t, {
+      metrics,
+      geoapifyKey: expected === 'unconfigured' ? ' ' : 'synthetic',
+      geocodeTimeoutMs: 30,
+      fetchProvider: async (_url, { signal }) => {
+        if (expected === 'unconfigured') assert.fail('missing key called Geoapify');
+        if (status) return new Response(null, { status });
+        return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      },
+    });
+
+    const result = await call(path);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.source, 'coordinates');
+    assert.equal(result.cacheControl, 'no-store');
+    const { last } = metrics.snapshot().providers[0];
+    assert.equal(last.outcome, expected);
+    assert.equal(last.upstreamStatus, status);
+  }
 });
 
 test('routing rejects malformed points and keeps its existing geometry response', async (t) => {

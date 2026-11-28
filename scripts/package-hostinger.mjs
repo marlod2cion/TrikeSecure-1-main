@@ -40,8 +40,9 @@ try {
     fs.copyFileSync(path.join(serverRoot, name), path.join(staging, name));
   }
   // Managed launchers can load the entry file with require() instead of running it directly.
-  fs.copyFileSync(path.join(serverRoot, 'index.js'), path.join(staging, 'app.js'));
-  fs.writeFileSync(path.join(staging, 'index.js'), "require('./app').launch();\n");
+  fs.copyFileSync(path.join(serverRoot, 'index.js'), path.join(staging, 'server.js'));
+  fs.writeFileSync(path.join(staging, 'app.js'), "require('./server').launch();\n");
+  fs.writeFileSync(path.join(staging, 'index.js'), "require('./app');\n");
   for (const name of ['auth', 'data', 'migrations', 'routes', 'services']) {
     fs.cpSync(path.join(serverRoot, name), path.join(staging, name), { recursive: true });
   }

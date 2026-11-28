@@ -142,7 +142,7 @@ test('MySQL API regression checks', { skip: !process.env.QA_ACCOUNTS_FILE && 're
   await t.test('keeps driver lookup private and records complaints for the assigned driver', async () => {
     const db = require('../db');
     const [[vehicle]] = await db.execute(
-      "SELECT t.qr_code_value, t.plate_number FROM tricycles t JOIN drivers d USING (driver_id) JOIN users u ON u.user_id = d.user_id WHERE t.status = 'approved' AND u.email = ? LIMIT 1",
+      "SELECT t.qr_code_value, t.body_number, t.plate_number FROM tricycles t JOIN drivers d USING (driver_id) JOIN users u ON u.user_id = d.user_id WHERE t.status = 'approved' AND u.email = ? LIMIT 1",
       [credentials.driver.email],
     );
     const commuter = { cookie: sessions.commuter };
@@ -153,6 +153,18 @@ test('MySQL API regression checks', { skip: !process.env.QA_ACCOUNTS_FILE && 're
     assert.equal(qr.body.plateNumber, vehicle.plate_number);
     assert.equal('licenseNumber' in qr.body.driver, false);
     assert.equal('contactNumber' in qr.body.driver, false);
+    const searchPath = '/api/scan/search?';
+    for (const query of [qr.body.driver.fullName, vehicle.body_number, vehicle.plate_number, vehicle.qr_code_value]) {
+      const url = searchPath + new URLSearchParams({ q: query });
+      assert.equal((await request(url)).status, 401);
+      assert.equal((await request(url, { cookie: sessions.driver })).status, 403);
+      const result = await request(url, commuter);
+      assert.equal(result.status, 200);
+      assert.deepEqual(result.body.vehicles.find((entry) => entry.tricycleId === qr.body.tricycleId), qr.body);
+    }
+    assert.equal((await request(searchPath + 'q=missing-' + randomUUID(), commuter)).body.vehicles.length, 0);
+    const queryQr = '/api/scan/qr?' + new URLSearchParams({ value: vehicle.qr_code_value });
+    assert.deepEqual((await request(queryQr, commuter)).body, qr.body);
     const lookup = '/api/complaints/drivers/search';
     assert.deepEqual((await request(lookup, commuter)).body, { drivers: [] });
     const result = await request(lookup + '?plateNumber=' + encodeURIComponent(vehicle.plate_number), commuter);
