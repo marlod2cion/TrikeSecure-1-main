@@ -6,17 +6,17 @@ In hPanel, create a **Node.js Web App** and choose **Import your Git repository*
 
 | Setting | Value |
 | --- | --- |
-| Framework preset | Express.js |
+| Framework preset | Other |
 | Branch | `main` |
 | Node version | `22.x` |
 | Root directory | `./` |
 | Build command | `npm run build` |
 | Package manager | `npm` |
 | Output directory | `.` |
-| Entry file | `app.js` |
+| Entry file | `server/index.js` |
 | Start command (if shown) | `npm start` |
 
-The build installs dependencies from the client and server lockfiles and writes the React build to `server/public`. Express serves the frontend and `/api` from the same domain. Add the environment variables listed below in hPanel, including an absolute `DOCUMENT_UPLOAD_DIR` outside the deployment directory for persistent uploads.
+Choose **Other** to expose the build command for this full-stack app. Hostinger installs the Express server's runtime dependencies from the root lockfile. Select `npm run build` from the dropdown to install the client dependencies and write the React build to `server/public`. Keep the output directory at `.` so the deployment includes `server/index.js` and the rest of the server files. Express serves the frontend and `/api` from the same domain. Add the environment variables listed below in hPanel, including an absolute `DOCUMENT_UPLOAD_DIR` outside the deployment directory for persistent uploads.
 
 After the initial deployment, check that auto-deployment is on for `main`. A push to `main` triggers a new build. In hPanel **Deployments**, check that the new deployment shows the pushed commit. Once it succeeds, open the homepage and `/api/ready` to check the frontend and database connection. The existing manually triggered GitHub Actions SSH deployment is a separate path.
 
