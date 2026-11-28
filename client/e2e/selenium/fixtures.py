@@ -1,6 +1,5 @@
 """Serve the built app with deterministic, in-memory API responses."""
 import json
-import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -40,14 +39,15 @@ EMPTY_RESPONSES = {
     "/rides/driver-history": {"rides": []},
     "/complaints/history": {"complaints": []},
     "/sos/history": {"alerts": []},
-    "/admin/todas": [],
     "/admin/drivers": [],
     "/admin/franchises": [],
     "/admin/complaints": [],
     "/admin/sos-alerts": [],
     "/admin/ratings": [],
-    "/admin/map-services": {"providers": {"geoapify": {}, "osrm": {}}},
-    "/rides/admin/live": {"rides": []},
+    "/admin/map-services": {"since": "2026-01-01T00:00:00Z", "providers": [
+        {"provider": name, "counts": {"success": 0}, "last": None} for name in ("geoapify", "osrm")
+    ]},
+    "/admin/rides/live": [],
     "/fare/history": [],
     "/geocode/reverse": {"features": []},
 }
@@ -58,7 +58,11 @@ class Fixtures:
         self.scenario = scenario
         self.writes = []
         self.support_cases = []
-        self.ride = None
+        self.pending_todas = ([{"todaId": 42, "todaName": "QA Central TODA", "status": "pending",
+                                "presidentFullName": "QA President", "barangay": "Bucana", "municipality": "Nasugbu"}]
+                              if scenario == "pending-toda" else [])
+        self.ride = {"requestId": 77, "status": "accepted", "driverName": "QA Driver",
+                     "pickupLocation": "QA Plaza", "dropoffLocation": "QA Market"} if scenario == "active-ride" else None
 
     def response(self, method, path, query, data, actor):
         if method != "GET":
@@ -120,6 +124,8 @@ class Fixtures:
                            "verified": False, "tricycleStatus": "pending"}
                 return 200, {"vehicles": [VEHICLE, pending]}, {}
             return 200, {"vehicles": []}, {}
+        if (method, path) == ("POST", "/complaints"):
+            return 200, {"message": "Complaint submitted successfully.", "complaintId": 88}, {}
         if path == "/rides/driver-profile":
             return 200, {
                 "driverId": ACCOUNTS[actor]["userId"], "fullName": ACCOUNTS[actor]["fullName"],
@@ -130,7 +136,7 @@ class Fixtures:
                 "todayEarnings": 59, "todayTrips": 2,
             }, {}
         if path == "/profile/me":
-            return 200, {**ACCOUNTS[actor], "mobileNumber": "09171234567"}, {}
+            return 200, {"user": {**ACCOUNTS[actor], "mobileNumber": "09171234567"}}, {}
         if (method, path) == ("POST", "/support/contact"):
             if self.scenario == "support-unavailable":
                 return 503, {"message": "Synthetic support outage."}, {}
@@ -138,6 +144,12 @@ class Fixtures:
                     "status": "open", "createdAt": datetime.now(timezone.utc).isoformat()}
             self.support_cases.append(item)
             return 201, {"case": item}, {}
+        if (method, path) == ("GET", "/admin/todas"):
+            return 200, self.pending_todas, {}
+        if (method, path) == ("PATCH", "/admin/todas/42/review") and self.pending_todas:
+            toda = self.pending_todas.pop()
+            toda["status"] = data["status"]
+            return 200, {"toda": toda, "message": f"TODA {toda['status']}."}, {}
         if path in {"/support/cases", "/admin/support/cases"}:
             return 200, {"cases": self.support_cases}, {}
 

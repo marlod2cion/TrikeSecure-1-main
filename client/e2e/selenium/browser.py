@@ -7,7 +7,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 
-from fixtures import ACCOUNTS, Fixtures
+from fixtures import ACCOUNTS, PASSWORD, Fixtures
 
 
 def css(value):
@@ -44,26 +44,11 @@ def tour(value):
 
 
 class Browser:
-    def __init__(self, driver, server, timeout):
+    def __init__(self, driver, origin, timeout):
         self.driver = driver
-        self.server = server
-        self.origin = f"http://127.0.0.1:{server.server_port}"
+        self.origin = origin
         self.wait = WebDriverWait(driver, timeout, poll_frequency=0.10,
                                   ignored_exceptions=(StaleElementReferenceException, ElementClickInterceptedException))
-
-    def start(self, case):
-        driver = self.driver
-        driver.get(self.origin + "/__qa_blank")
-        driver.delete_all_cookies()
-        driver.execute_script("localStorage.clear(); sessionStorage.clear();")
-        self.server.fixtures = Fixtures(case.scenario)
-        for key, account in ACCOUNTS.items():
-            prefix = "commuter" if key == "commuter" else "driver"
-            driver.execute_script("localStorage.setItem(arguments[0], '1');",
-                                  f"ts_{prefix}_tour_done:{account['userId']}")
-        if case.actor:
-            driver.add_cookie({"name": "qa_actor", "value": case.actor, "path": "/", "httpOnly": True})
-        driver.get(self.origin + case.route)
 
     def visible_now(self, locator):
         return next((element for element in self.driver.find_elements(*locator) if element.is_displayed()), None)
@@ -80,6 +65,25 @@ class Browser:
             return False
         self.wait.until(click_enabled, f"Clickable element {locator}")
 
+
+class FixtureBrowser(Browser):
+    def __init__(self, driver, server, timeout):
+        super().__init__(driver, f"http://127.0.0.1:{server.server_port}", timeout)
+        self.server = server
+
+    def start(self, case):
+        driver = self.driver
+        driver.get(self.origin + "/__qa_blank")
+        driver.delete_all_cookies()
+        driver.execute_script("localStorage.clear(); sessionStorage.clear();")
+        self.server.fixtures = Fixtures(case.scenario)
+        for key, account in ACCOUNTS.items():
+            prefix = "commuter" if key == "commuter" else "driver"
+            driver.execute_script("localStorage.setItem(arguments[0], '1');",
+                                  f"ts_{prefix}_tour_done:{account['userId']}")
+        if case.actor:
+            driver.add_cookie({"name": "qa_actor", "value": case.actor, "path": "/", "httpOnly": True})
+        driver.get(self.origin + case.route)
 
 @dataclass(frozen=True)
 class Step:
@@ -100,7 +104,7 @@ def fill(locator, value, name, *, secret=False):
             element.send_keys(value)
         else:
             element.send_keys(Keys.BACKSPACE)
-    label = "the synthetic password" if secret else repr(value)
+    label = "the shared synthetic password" if secret and value == PASSWORD else repr(value)
     return Step(f"Enter {label} in {name}.", enter)
 
 
@@ -173,6 +177,13 @@ def request(method, path, **fields):
             return any(m == method and p == path and all(data.get(key) == value for key, value in fields.items())
                        for m, p, data in ui.server.fixtures.writes)
         ui.wait.until(matches, f"Expected synthetic {method} {path} with {fields}")
-    field_names = f" with {', '.join(fields)}" if fields else ""
-    return Step(f"The browser sends {method} /api{path}{field_names} as expected.", verify, check=True)
+    expected_fields = ", ".join(f"{name}={value!r}" for name, value in fields.items())
+    details = f" with {expected_fields}" if fields else ""
+    return Step(f"The browser sends {method} /api{path}{details}.", verify, check=True)
+
+
+def no_request(method, path):
+    def verify(ui):
+        assert not any((m, p) == (method, path) for m, p, _ in ui.server.fixtures.writes), f"Unexpected {method} {path}"
+    return Step(f"The browser sends no {method} /api{path} request.", verify, check=True)
 

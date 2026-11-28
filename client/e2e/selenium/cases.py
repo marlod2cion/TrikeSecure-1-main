@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from selenium.webdriver.common.keys import Keys
 
 from browser import (Step, absent, aria, attribute, button, click, contains, css, enabled, fill,
-                     focused, path_is, press, refresh, request, see, see_text, text_is, tour, xpath)
+                     focused, no_request, path_is, press, refresh, request, see, see_text, text_is, tour, xpath)
 from fixtures import ACCOUNTS, PASSWORD
 
 
@@ -17,9 +17,14 @@ class Case:
     actor: str = ""
     route: str = "/"
     scenario: str = ""
+    live: bool = False
 
     @property
     def preconditions(self):
+        if self.live:
+            role = "LGU admin" if self.actor == "admin" else self.actor
+            session = f"Sign in with the private {role} demo credentials." if role else "Start signed out."
+            return f"{session} Open {self.route} on the deployed TrikeSecure website."
         session = f"Start signed in as {ACCOUNTS[self.actor]['fullName']}." if self.actor else "Start signed out."
         scenario = f" Use scenario {self.scenario}." if self.scenario else ""
         return f"{session} Open {self.route} in the local synthetic environment.{scenario}"
@@ -54,9 +59,9 @@ def tap(label, scope="//button"):
     return click(button(label, scope), f"“{label}”")
 
 
-def admin(identifier, title, *steps, tab=None, actor="admin"):
+def admin(identifier, title, *steps, tab=None, actor="admin", scenario=""):
     navigation = (tap(tab, "//nav//button"),) if tab else ()
-    case(identifier, title, *navigation, *steps, actor=actor, route="/admin")
+    case(identifier, title, *navigation, *steps, actor=actor, route="/admin", scenario=scenario)
 
 
 def commuter(identifier, title, *steps, tab=None, panel=None, scenario=""):
@@ -140,7 +145,7 @@ def registration(name="QA New Commuter", email=REG_EMAIL, password=PASSWORD, con
 case("REG-01", "Open registration from the gateway", TO_REGISTER, see_text("Create a new account"),
      see(NAME, "full-name field"), see(CONFIRM, "confirm-password field"))
 case("REG-02", "Return from registration to sign-in", TO_REGISTER, TO_LOGIN,
-     see_text("Safe. Secure. Tricycle."), attribute(NAME, "tabindex", "-1", "registration full-name field"))
+     see_text("Safe. Secure. Tricycle."), absent(css(".login-expandable.is-open"), "expanded registration fields"))
 case("REG-03", "Disable registration without a full name", TO_REGISTER, *registration(name=""),
      enabled(SUBMIT, "Register", False))
 case("REG-04", "Disable registration without an email", TO_REGISTER, *registration(email=""),
@@ -240,7 +245,6 @@ commuter("RIDE-18", "Surface booking failure and enable another attempt", *TRIP,
          scenario="booking-unavailable")
 
 SCAN_SEARCH = css('[data-tour="manual-search"] input')
-SCAN_TAB = css(".tab-content.active")
 REPORT = button("Submit Report")
 
 
@@ -263,14 +267,18 @@ commuter("SAFE-06", "Show a recoverable vehicle lookup outage", *scan_query("Off
          see_text("Unable to search for drivers and vehicles. Please try again."), tab="scan")
 commuter("SAFE-07", "Choose the unverified vehicle from separate search matches", *scan_query("QA fleet"),
          click(xpath('//button[@aria-pressed and contains(., "QAT-0143")]'), "vehicle QAT-0143"),
-         see_text("Unverified Driver"), see_text("QAT-0143"), tab="scan")
-commuter("SAFE-08", "Keep a blank incident report disabled", see_text("Report Center"),
-         enabled(REPORT, "Submit Report", False), tab="report")
+         see_text("Driver and vehicle"), see_text("QAT-0143"), tab="scan")
+commuter("SAFE-08", "Dismiss an active-ride SOS countdown with Escape",
+         click(aria("Emergency SOS"), "Emergency SOS"), focused(button("Cancel SOS"), "Cancel SOS"),
+         press(button("Cancel SOS"), Keys.ESCAPE, "Cancel SOS"),
+         absent(css("dialog.v-sos-overlay"), "SOS countdown"), no_request("POST", "/sos"), scenario="active-ride")
 commuter("SAFE-09", "Select an incident category without a verified vehicle", tap("Select an issue..."), tap("Overcharging"),
          see(button("Overcharging"), "selected Overcharging category"), enabled(REPORT, "Submit Report", False), tab="report")
-commuter("SAFE-10", "Keep a typed incident disabled until a vehicle is selected", tap("Select an issue..."), tap("Reckless Driver"),
+commuter("SAFE-10", "Submit an incident report from a verified vehicle", *scan_query("QAT-0142"),
+         tap("File a Report"), see_text("Report Center"), tap("Select an issue..."), tap("Reckless Driver"),
          fill(css('[placeholder="Describe the full incident here..."]'), "Synthetic incident details.", "incident details"),
-         enabled(REPORT, "Submit Report", False), tab="report")
+         tap("Submit Report"), request("POST", "/complaints", tricycleId=22, driverId=102, complaintType="reckless"),
+         see_text("Complaint submitted successfully."), tab="scan")
 
 SUBJECT = xpath('//label[normalize-space(.)="Subject"]/input')
 MESSAGE = xpath('//label[normalize-space(.)="Message"]/textarea')
@@ -285,7 +293,7 @@ commuter("ACCT-01", "Identify the signed-in commuter on the account page", see_t
          see_text("QA Commuter"), tab="account")
 commuter("ACCT-02", "Display the commuter's stored email on the profile", see_text("Profile Information"),
          attribute(css('[placeholder="Email address"]'), "value", COMMUTER_EMAIL, "profile email"), tab="account", panel="Profile")
-commuter("ACCT-03", "Open edit mode and enable the full-name field", tap("Edit Profile"),
+commuter("ACCT-03", "Open edit mode and enable the full-name field", click(css('button[title="Edit Profile"]'), "Edit Profile"),
          enabled(css('[placeholder="Full name"]'), "full-name field"), see(button("Save Changes"), "Save Changes"), tab="account", panel="Profile")
 commuter("ACCT-04", "Return from profile to the account page", tap("Back"), see_text("My Account"),
          tab="account", panel="Profile")
@@ -300,9 +308,13 @@ for identifier, label, empty in [
     ("ACCT-08", "SOS", "No SOS alerts sent"),
 ]:
     commuter(identifier, f"Show the empty {label} history", tap(label), see_text(empty), tab="account", panel="History")
-commuter("ACCT-09", "Toggle the live-location privacy preference",
-         click(css('button[aria-pressed]'), "live-location privacy switch"),
-         attribute(css('button[aria-pressed]'), "aria-pressed", "false", "live-location privacy switch"),
+SHARE_LOCATION = xpath('//p[normalize-space(.)="Share live location during rides"]/../following-sibling::button[@aria-pressed]')
+commuter("ACCT-09", "Persist the live-location privacy preference after refresh",
+         attribute(SHARE_LOCATION, "aria-pressed", "true", "live-location privacy switch"),
+         click(SHARE_LOCATION, "live-location privacy switch"),
+         attribute(SHARE_LOCATION, "aria-pressed", "false", "live-location privacy switch"),
+         refresh(), click(tour("nav-account"), "Account tab"), tap("Privacy & Security"),
+         attribute(SHARE_LOCATION, "aria-pressed", "false", "live-location privacy switch"),
          tab="account", panel="Privacy & Security")
 commuter("ACCT-10", "List the empty support request history", see_text("You have no support requests yet."),
          tab="account", panel="Support")
@@ -324,17 +336,17 @@ DRIVER_ACCOUNT = click(tour("driver-nav-account"), "driver Account tab")
 DRIVER_QR = click(tour("driver-nav-qr"), "driver QR card tab")
 
 case("DRV-01", "Show approved driver duty controls", see_text("Duty Status"), see(tour("driver-online-card"), "duty status card"), actor="driver")
-case("DRV-02", "Switch the driver online with the duty control", press(DUTY, Keys.SPACE, "duty switch"),
-     see_text("You are online"), actor="driver")
-case("DRV-03", "Return to offline status after going on duty", press(DUTY, Keys.SPACE, "duty switch"),
-     see_text("You are online"), press(DUTY, Keys.SPACE, "duty switch"), see_text("You are offline"), actor="driver")
+case("DRV-02", "Take the driver off duty with the keyboard", see_text("You\'re online now"),
+     press(DUTY, Keys.SPACE, "duty switch"), see_text("Offline"), actor="driver")
+case("DRV-03", "Return online after going off duty", press(DUTY, Keys.SPACE, "duty switch"),
+     see_text("Offline"), press(DUTY, Keys.SPACE, "duty switch"), see_text("You\'re online now"), actor="driver")
 case("DRV-04", "Render the driver QR identification card", DRIVER_QR, see_text("Your ID Card"),
      see_text("QA-0142"), actor="driver")
 case("DRV-05", "Display driver earnings on the account page", DRIVER_ACCOUNT, see_text("QA Driver"),
      see_text("₱59.00"), actor="driver")
 case("DRV-06", "Show the empty completed-trip history", DRIVER_ACCOUNT, tap("Trip History"),
      see_text("No completed trips yet."), actor="driver")
-case("DRV-07", "Show LGU support on the driver account", DRIVER_ACCOUNT, tap("Support"),
+case("DRV-07", "Show LGU support on the driver account", DRIVER_ACCOUNT, tap("Contact Support"),
      see_text("Contact LGU support"), actor="driver")
 case("DRV-08", "Hide president navigation from an ordinary driver", see_text("Duty Status"),
      absent(tour("driver-nav-president"), "president navigation"), actor="driver")
@@ -345,16 +357,20 @@ case("DRV-10", "Show setup requirements for a driver awaiting approval", see_tex
 
 admin("LGU-01", "Sign in through the LGU portal", *login(ACCOUNTS["admin"]["email"], admin_portal=True),
       see_text("LGU Review Center"), see_text("QA LGU Administrator"), actor="")
-admin("LGU-02", "Redirect a gateway admin sign-in to the LGU portal", path_is("/admin"), see_text("LGU Review Center"))
+case("LGU-02", "Redirect a gateway admin sign-in to the LGU portal", *login(ACCOUNTS["admin"]["email"]),
+     path_is("/admin"), see_text("LGU Review Center"))
 admin("LGU-03", "Use overview quick actions to open franchise reviews", tap("Franchises", "//main//button"),
       see_text("Franchise Applications"))
-admin("LGU-04", "Show pending TODA review tools", see_text("Pending TODA Applications"), tab="Drivers & Tricycles")
+admin("LGU-04", "Approve a synthetic pending TODA application", see_text("Pending TODA Applications"),
+      see_text("QA Central TODA"), tap("Approve"), request("PATCH", "/admin/todas/42/review", status="approved"),
+      see_text("TODA approved."), absent(text_is("Pending TODA Applications", "//h2"), "pending TODA section"),
+      tab="Drivers & Tricycles", scenario="pending-toda")
 admin("LGU-05", "Show an empty driver review list", see_text("No drivers match your filters."), tab="Drivers & Tricycles")
 admin("LGU-06", "Show an empty franchise review list", see_text("No franchise records for this filter."), tab="Franchises")
 admin("LGU-07", "Show the empty live ride monitor", see_text("No active rides right now"), tab="Live Rides")
 admin("LGU-08", "Show an empty SOS alert queue", see_text("No SOS alerts match your filters."), tab="SOS Alerts")
 admin("LGU-09", "Show an empty complaints queue", see_text("No complaints match your filters."), tab="Complaints")
-admin("LGU-10", "Show active fare settings and empty history", see_text("No fare history yet."), tab="Fare Settings")
+admin("LGU-10", "Show active fare settings and empty history", see_text("Base Fare (PHP)"), see_text("No fare history yet."), tab="Fare Settings")
 admin("LGU-11", "Show the support case queue and map providers", see_text("Support case queue"),
       see_text("Geoapify location search"), see_text("OSRM road routing"), tab="Support Operations")
 admin("LGU-12", "Show an empty driver ratings queue", see_text("No ratings match your filters."), tab="Ride Ratings")
