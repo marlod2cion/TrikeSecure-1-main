@@ -11,6 +11,8 @@ USE trikesec;
 
 SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS trikesecure_migrations;
+DROP TABLE IF EXISTS support_cases;
+DROP TABLE IF EXISTS driver_live_locations;
 DROP TABLE IF EXISTS complaints;
 DROP TABLE IF EXISTS franchises;
 DROP TABLE IF EXISTS tricycles;

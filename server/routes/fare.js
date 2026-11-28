@@ -2,21 +2,20 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');
 const { requireAuth } = require('../auth/sessionAuth');
+const { getLatestFareSettings } = require('../services/fareQuote');
 
 // Get the latest active fare settings
 router.get('/latest', requireAuth, async (req, res) => {
   try {
-    const [rows] = await db.query(
-      'SELECT * FROM fare_settings ORDER BY effective_date DESC, id DESC LIMIT 1'
-    );
-    if (rows.length === 0) {
+    const settings = await getLatestFareSettings(db);
+    if (!settings) {
       return res.json({
         base_fare: 20.00,
         base_distance_km: 3.00,
         per_km_rate: 0.50
       });
     }
-    res.json(rows[0]);
+    res.json(settings);
   } catch (error) {
     console.error('Error fetching fare:', error);
     res.status(500).json({ error: 'Server error' });

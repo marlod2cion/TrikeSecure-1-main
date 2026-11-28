@@ -1,12 +1,16 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents, Circle } from 'react-leaflet';
 import L from '../utils/leafletIcons';
+import { getMapTileConfig } from '../utils/mapTiles';
 import { useApp } from '../contexts/AppContext';
 import { API_URL } from '../services/api';
+import { getMapRoute, tripKey } from '../services/locations';
+import DriverLocationStatus from './DriverLocationStatus';
+import { driverLocationState, useLocationClock } from '../utils/driverLocation';
 import '../styles/MapBackground.css';
 
-const DEFAULT_CENTER = [12.8797, 121.7740]; // Philippines center — fallback only
-const DEFAULT_ZOOM = 6;
+const DEFAULT_CENTER = [14.07328, 120.63269];
+const DEFAULT_ZOOM = 15;
 
 const trikeIconHtml = `
   <div style="background:#22c55e;border:4px solid white;border-radius:50%;width:44px;height:44px;
@@ -47,11 +51,11 @@ function MapMovementHandler() {
   return null;
 }
 
-// Handles map clicks when pick mode is active
+// Collapse the commuter sheet when interacting with the map.
 function MapClickHandler() {
-  const { view, pinTarget, setPinTarget, setUserPickup } = useApp();
+  const { view } = useApp();
   useMapEvents({
-    click: async (e) => {
+    click: () => {
       if (view === 'commuter') {
         const sheet = document.getElementById('commuter-sheet');
         if (sheet) {
@@ -61,27 +65,6 @@ function MapClickHandler() {
         }
       }
 
-      // 'to' destination is now handled by center-pin confirm, not click
-      if (!pinTarget || pinTarget === 'to') return;
-
-      const { lat, lng } = e.latlng;
-      let label;
-      try {
-        const res = await fetch(
-          `${API_URL}/geocode/reverse?lat=${lat}&lon=${lng}&lang=en`
-        );
-        const data = await res.json();
-        const props = data.features?.[0]?.properties;
-        label = props?.formatted
-          ? props.formatted.split(',').slice(0, 3).join(',').trim()
-          : `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-      } catch {
-        label = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-      }
-      if (pinTarget === 'from') {
-        setUserPickup({ lat, lng, label });
-        setPinTarget(null);
-      }
     },
   });
   return null;
@@ -105,37 +88,6 @@ const destIcon = L.divIcon({
   popupAnchor: [0, -66],
 });
 
-// Fetches a road-following route via the backend OSRM proxy (/api/route).
-// The public OSRM demo server blocks browser cross-origin requests, so we
-// proxy through our own server. Falls back to a straight line on failure.
-async function fetchRoute(startLng, startLat, endLng, endLat, signal) {
-  const straight = [[startLat, startLng], [endLat, endLng]];
-  try {
-    const params = new URLSearchParams({ startLng, startLat, endLng, endLat });
-    const res = await fetch(`${API_URL}/route?${params}`, { signal });
-    if (!res.ok) return straight;
-    const data = await res.json();
-    return data.coords?.length >= 2 ? data.coords : straight;
-  } catch {
-    return straight;
-  }
-}
-
-// Fetches a multi-stop OSRM route from an array of { lng, lat } waypoints.
-async function fetchMultiRoute(waypoints, signal) {
-  if (!waypoints || waypoints.length < 2) return null;
-  const coordsStr = waypoints.map((w) => `${w.lng},${w.lat}`).join(';');
-  const [f, l] = [waypoints[0], waypoints[waypoints.length - 1]];
-  const straight = [[f.lat, f.lng], [l.lat, l.lng]];
-  try {
-    const res = await fetch(`${API_URL}/route?waypoints=${encodeURIComponent(coordsStr)}`, { signal });
-    if (!res.ok) return straight;
-    const data = await res.json();
-    return data.coords?.length >= 2 ? data.coords : straight;
-  } catch {
-    return straight;
-  }
-}
 
 // Greedy nearest-neighbor ordering of driver stops (client-side mirror of server algorithm).
 // Respects pickup-before-dropoff constraint (interleaved allowed).
@@ -169,48 +121,44 @@ function buildDriverWaypoints(rides, driverPos) {
   return result;
 }
 
-// Draws OSRM road route between pickup and destination
 function RouteLayer() {
-  const { userPickup, destinationPin, activeCommuterRide, activeDriverRide } = useApp();
+  const { userPickup, destinationPin, pinTarget, activeCommuterRide, activeDriverRide, setBookingRoute } = useApp();
   const map = useMap();
-  const polylineRef = useRef(null);
+  const pickupLat = userPickup?.lat;
+  const pickupLng = userPickup?.lng;
+  const dropoffLat = destinationPin?.lat;
+  const dropoffLng = destinationPin?.lng;
 
   useEffect(() => {
-    // Remove old route
-    if (polylineRef.current) {
-      polylineRef.current.remove();
-      polylineRef.current = null;
-    }
-    if (activeCommuterRide || activeDriverRide || !userPickup || !destinationPin) return;
+    if (pinTarget || activeCommuterRide || activeDriverRide
+      || ![pickupLat, pickupLng, dropoffLat, dropoffLng].every(Number.isFinite)) return;
 
-    let isMounted = true;
+    let disposed = false;
+    let polyline;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 7000);
-
-    fetchRoute(
-      userPickup.lng, userPickup.lat,
-      destinationPin.lng, destinationPin.lat,
-      controller.signal
-    ).then(latLngs => {
-      clearTimeout(timeoutId);
-      if (!isMounted || !map || !map.getContainer()) return;
-      polylineRef.current = L.polyline(latLngs, {
+    const timeout = setTimeout(() => controller.abort(), 7500);
+    getMapRoute([{ lat: pickupLat, lng: pickupLng }, { lat: dropoffLat, lng: dropoffLng }], controller.signal).then((route) => {
+      if (disposed) return;
+      setBookingRoute({ key: tripKey(pickupLat, pickupLng, dropoffLat, dropoffLng), route });
+      polyline = L.polyline(route.coords, {
         color: '#1d4ed8',
         weight: 6,
         opacity: 0.85,
+        dashArray: route.routeType === 'straight-line' ? '8, 8' : null,
         lineJoin: 'round',
         lineCap: 'round',
       }).addTo(map);
-      map.fitBounds(polylineRef.current.getBounds(), { padding: [60, 60] });
-    }).catch(() => { clearTimeout(timeoutId); });
+      map.fitBounds(polyline.getBounds(), { padding: [60, 60], maxZoom: 16 });
+    }).finally(() => clearTimeout(timeout));
 
     return () => {
-      isMounted = false;
+      disposed = true;
+      clearTimeout(timeout);
       controller.abort();
-      clearTimeout(timeoutId);
-      if (polylineRef.current) { polylineRef.current.remove(); polylineRef.current = null; }
+      polyline?.remove();
+      setBookingRoute(null);
     };
-  }, [userPickup, destinationPin, activeCommuterRide, activeDriverRide, map]);
+  }, [pickupLat, pickupLng, dropoffLat, dropoffLng, pinTarget, activeCommuterRide, activeDriverRide, map, setBookingRoute]);
 
   return null;
 }
@@ -250,34 +198,9 @@ const commuterRequestIcon = L.divIcon({
 });
 
 // Tile layer that reacts to dark mode changes
-const STADIA_API_KEY = import.meta.env.VITE_STADIA_API_KEY || '';
-
 function DarkAwareTileLayer({ darkMode }) {
-  if (darkMode && STADIA_API_KEY) {
-    const stadiaDarkUrl = 'https://tiles.stadiamaps.com/tiles/alidade_smooth_dark/{z}/{x}/{y}{r}.png?api_key=' + encodeURIComponent(STADIA_API_KEY);
-
-    return (
-      <TileLayer
-        key="alidade-smooth-dark"
-        url={stadiaDarkUrl}
-        maxZoom={20}
-        minZoom={3}
-        attribution="&copy; Stadia Maps &copy; OpenMapTiles &copy; OpenStreetMap contributors"
-      />
-    );
-  }
-
-  return (
-    <TileLayer
-      key={darkMode ? 'carto-dark' : 'voyager'}
-      url={darkMode
-        ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-        : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'}
-      maxZoom={20}
-      minZoom={3}
-      attribution="&copy; OpenStreetMap contributors &copy; CARTO"
-    />
-  );
+  const { key, url, options } = getMapTileConfig(darkMode);
+  return <TileLayer key={key} url={url} {...options} />;
 }
 
 // Google Maps-style real-time blue dot for the current account
@@ -310,7 +233,7 @@ function UserLocationDot() {
         if (!isMounted) return;
         const { latitude: lat, longitude: lng, accuracy } = position.coords;
         // Publish to context so CommuterView GPS button can read it instantly
-        setLiveLocation({ lat, lng, accuracy });
+        setLiveLocation({ lat, lng, accuracy, timestamp: position.timestamp });
 
         if (!map || !map.getContainer()) return; // Map might be destroyed
 
@@ -595,20 +518,22 @@ function ActiveRideDropoffMarker() {
 function ActiveRideDriverMarker() {
   const { view, activeCommuterRide } = useApp();
   const location = activeCommuterRide?.driverLocation;
+  const now = useLocationClock(view === 'commuter' && !!location);
+  const state = driverLocationState(location, now);
 
-  if (view !== 'commuter' || location?.lat == null || location?.lng == null) {
+  if (view !== 'commuter' || !['live', 'stale'].includes(state)) {
     return null;
   }
 
   return (
-    <Marker position={[location.lat, location.lng]} icon={trikeIcon}>
+    <Marker position={[location.lat, location.lng]} icon={trikeIcon} opacity={state === 'stale' ? 0.55 : 1}>
       <Popup>
         <div style={{ fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", padding: '4px', minWidth: '180px' }}>
           <div style={{ fontWeight: 700, color: '#16a34a', fontSize: '13px', marginBottom: '2px' }}>Driver Location</div>
           <div style={{ color: '#1f2937', fontSize: '13px', fontWeight: 700 }}>
             {activeCommuterRide.driver?.fullName || 'Your driver'}
           </div>
-          <div style={{ color: '#6b7280', fontSize: '11px', marginTop: '4px' }}>Updating while your ride is active.</div>
+          <DriverLocationStatus location={location} state={state} />
         </div>
       </Popup>
     </Marker>
@@ -641,10 +566,13 @@ function ActiveRideRouteLayer() {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 7000);
 
-      fetchRoute(start.lng, start.lat, end.lng, end.lat, controller.signal).then((latLngs) => {
+      getMapRoute([start, end], controller.signal).then((route) => {
         clearTimeout(timeoutId);
         if (!isMounted || !map || !map.getContainer()) return;
-        polylineRef.current = L.polyline(latLngs, { color: '#16a34a', weight: 6, opacity: 0.9, lineJoin: 'round', lineCap: 'round' }).addTo(map);
+        polylineRef.current = L.polyline(route.coords, {
+          color: '#16a34a', weight: 6, opacity: 0.9,
+          dashArray: route.routeType === 'straight-line' ? '8, 8' : null, lineJoin: 'round', lineCap: 'round',
+        }).addTo(map);
         const fitKey = `commuter-${ride.requestId}-${ride.status}`;
         if (lastFitKeyRef.current !== fitKey) {
           lastFitKeyRef.current = fitKey;
@@ -670,16 +598,16 @@ function ActiveRideRouteLayer() {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 7000);
 
-    fetchMultiRoute(allWaypoints, controller.signal).then((latLngs) => {
+    getMapRoute(allWaypoints, controller.signal).then((route) => {
       clearTimeout(timeoutId);
       if (!isMounted || !map || !map.getContainer()) return;
-      polylineRef.current = L.polyline(latLngs, {
+      polylineRef.current = L.polyline(route.coords, {
         color: '#2563eb',
         weight: 6,
         opacity: 0.85,
         lineJoin: 'round',
         lineCap: 'round',
-        dashArray: activeDriverRides.some((r) => r.status === 'in_progress') ? null : '10, 6',
+        dashArray: route.routeType === 'straight-line' || !activeDriverRides.some((r) => r.status === 'in_progress') ? '10, 6' : null,
       }).addTo(map);
 
       const fitKey = `driver-${activeDriverRides.map((r) => `${r.requestId}:${r.status}`).join('|')}`;

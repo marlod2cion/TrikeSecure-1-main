@@ -11,6 +11,7 @@ import { useApp } from '../contexts/AppContext';
 import Header from '../components/Header';
 import MapControls from '../components/MapControls';
 import BottomSheet from '../components/BottomSheet';
+import SupportCases from '../components/SupportCases';
 import DriverOnboardingPanel from '../components/driver/DriverOnboardingPanel';
 import DriverOnboardingTour from '../components/driver/DriverOnboardingTour';
 import PresidentMembershipTab from '../components/driver/PresidentMembershipTab';
@@ -650,6 +651,7 @@ function DriverQrTab({ profile, darkMode }) {
 export default function DriverView({ mapRef }) {
   const { t, setView, setCurrentUser, currentUser, pendingRides, setPendingRides, activeDriverRides, setActiveDriverRides, liveLocation, resetThemeForLogout, darkMode } = useApp();
   const [activeTab, setActiveTab] = useState('home');
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [dutyOn, setDutyOn] = useState(true);
   const [ridesLoading, setRidesLoading] = useState(true);
   const [toast, setToast] = useState(null);
@@ -741,23 +743,14 @@ export default function DriverView({ mapRef }) {
   function flyToRide(req) {
     if (!mapRef?.current || req.pickup_lat == null || req.pickup_lng == null) return;
     mapRef.current.flyTo([req.pickup_lat, req.pickup_lng], 15, { duration: 1.0 });
-    const sheet = document.getElementById('driver-sheet');
-    if (sheet) {
-      const viewH = window.innerHeight;
-      sheet.style.transition = 'transform 0.3s cubic-bezier(0.16,1,0.3,1)';
-      sheet.style.transform = `translateY(${viewH - 120}px)`;
-    }
+    setPanelCollapsed(true);
   }
 
   function switchTab(tab) {
     setActiveTab(tab);
+    setPanelCollapsed(false);
     // Reset sub-view when navigating away from account tab
     if (tab !== 'account') setDriverAccountView('main');
-    const sheet = document.getElementById('driver-sheet');
-    if (sheet) {
-      sheet.style.transition = 'transform 0.3s cubic-bezier(0.16,1,0.3,1)';
-      sheet.style.transform = 'translateY(0px)';
-    }
   }
 
   const handleDriverTourStepChange = useCallback((step) => {
@@ -772,11 +765,7 @@ export default function DriverView({ mapRef }) {
     } else if (step?.tab !== 'account') {
       setDriverAccountView('main');
     }
-    const sheet = document.getElementById('driver-sheet');
-    if (sheet) {
-      sheet.style.transition = 'transform 0.3s cubic-bezier(0.16,1,0.3,1)';
-      sheet.style.transform = 'translateY(0px)';
-    }
+    setPanelCollapsed(false);
   }, [showPresidentTab]);
 
   async function doLogout() {
@@ -785,8 +774,6 @@ export default function DriverView({ mapRef }) {
     setActiveDriverRides([]);
     setCurrentUser(null);
     setView('login');
-    const sheet = document.getElementById('driver-sheet');
-    if (sheet) sheet.style.transform = 'translateY(0px)';
   }
 
   function timeAgo(dateStr) {
@@ -960,25 +947,27 @@ export default function DriverView({ mapRef }) {
   }, [driverProfile?.canOperate, loadActiveDriverRide, setActiveDriverRides]);
 
   useEffect(() => {
-    // Share location with the first active ride (location stored per driver, not per ride)
+    // The latest sample applies to every active ride assigned to this driver.
     const primaryRide = activeDriverRides.find((r) =>
       ['accepted', 'arrived', 'in_progress'].includes(r.status),
     );
 
     const canShareLocation = primaryRide?.requestId
       && liveLocation?.lat != null
-      && liveLocation?.lng != null;
+      && liveLocation?.lng != null
+      && Number.isSafeInteger(liveLocation.timestamp);
 
     if (!canShareLocation) return;
 
     const now = Date.now();
-    if (now - lastLocationUpdateRef.current < 5000) return;
+    if (now - lastLocationUpdateRef.current < 5000 || now - liveLocation.timestamp >= 120_000) return;
 
     lastLocationUpdateRef.current = now;
     updateDriverRideLocation(primaryRide.requestId, {
       lat: liveLocation.lat,
       lng: liveLocation.lng,
       accuracy: liveLocation.accuracy ?? null,
+      observedAtMs: liveLocation.timestamp,
     }).catch(() => {});
   }, [activeDriverRides, liveLocation]);
 
@@ -1312,7 +1301,8 @@ export default function DriverView({ mapRef }) {
         </div>
       )}
 
-      <BottomSheet id="driver">
+      <BottomSheet id="driver" collapsed={panelCollapsed} setCollapsed={setPanelCollapsed}
+        labels={{ collapse: t('map-panel-collapse'), expand: t('map-panel-expand') }}>
         {/* ── Home / Duty Tab ───────────────────────────────── */}
         <div className={`tab-content${activeTab === 'home' ? ' active' : ''}`}>
           {profileLoading ? (
@@ -1886,6 +1876,7 @@ export default function DriverView({ mapRef }) {
                 <ChevronLeft size={18} /> Back
               </button>
               <h2 className={`text-2xl font-black mb-1 tracking-tight ${darkMode ? 'text-gray-100' : 'text-gray-900'}`}>Contact Support</h2>
+              <SupportCases />
               <p className={`text-sm font-bold mb-6 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Emergency hotlines &amp; support contacts</p>
 
               <div className="space-y-3">

@@ -1,17 +1,14 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../db');
-const { requireAuth } = require('../auth/sessionAuth');
+const { requireAuth, requireRole } = require('../auth/sessionAuth');
 
 // Submit a ride rating
-router.post('/', requireAuth, async (req, res) => {
-  // Only commuters can rate
-  if (req.session.accountRole !== 'commuter') {
-    return res.status(403).json({ error: 'Only commuters can submit ratings' });
-  }
-
-  const { request_id, rating_value, feedback } = req.body;
-  if (!request_id || !rating_value || rating_value < 1 || rating_value > 5) {
+router.post('/', requireAuth, requireRole('commuter'), async (req, res) => {
+  const { request_id, rating_value, feedback } = req.body || {};
+  if (!Number.isSafeInteger(request_id) || request_id < 1
+      || !Number.isInteger(rating_value) || rating_value < 1 || rating_value > 5
+      || (feedback != null && (typeof feedback !== 'string' || feedback.length > 2000))) {
     return res.status(400).json({ error: 'Invalid rating parameters' });
   }
 
@@ -42,24 +39,19 @@ router.post('/', requireAuth, async (req, res) => {
     }
 
     // 2. Insert rating
-    console.log('Inserting rating:', { request_id, driver_id, commuter_id, rating_value, feedback });
     await db.query(
       `INSERT INTO ride_ratings (request_id, driver_id, commuter_id, rating_value, feedback)
        VALUES (?, ?, ?, ?, ?)`,
       [request_id, driver_id, commuter_id, rating_value, feedback || null]
     );
-    console.log('Rating inserted successfully');
-
     res.json({ success: true, message: 'Rating submitted successfully' });
   } catch (error) {
-    console.error('Error submitting rating:', error);
-    console.error('Error code:', error.code);
-    console.error('Error message:', error.message);
     // Handle duplicate rating attempt (UNIQUE constraint on request_id)
     if (error.code === 'ER_DUP_ENTRY') {
       return res.status(400).json({ error: 'You have already rated this ride' });
     }
-    res.status(500).json({ error: 'Server error', details: error.message });
+    console.error('Error submitting rating:', error.code || error.name);
+    res.status(500).json({ error: 'Server error' });
   }
 });
 
@@ -79,11 +71,7 @@ router.get('/driver/:id', requireAuth, async (req, res) => {
 });
 
 // Get all ratings (Admin only)
-router.get('/all', requireAuth, async (req, res) => {
-  if (req.session.accountRole !== 'admin') {
-    return res.status(403).json({ error: 'Admin access required' });
-  }
-  
+router.get('/all', requireAuth, requireRole('lgu'), async (_req, res) => {
   try {
     const [ratings] = await db.query(
       `SELECT rr.rating_id, rr.rating_value, rr.feedback, rr.created_at,

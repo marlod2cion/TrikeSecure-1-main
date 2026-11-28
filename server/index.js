@@ -1,6 +1,7 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const { isIPv4 } = require('node:net');
 const cors = require('cors');
 const session = require('express-session');
 const MySQLStoreFactory = require('express-mysql-session');
@@ -9,6 +10,9 @@ const rateLimit = require('express-rate-limit');
 const config = require('./config');
 const db = require('./db');
 const { runMigrations } = require('./migrations');
+const { createMapsRouter } = require('./routes/maps');
+const { verifyAccountSession } = require('./auth/accountSession');
+const { requireAuth } = require('./auth/sessionAuth');
 
 const authRoutes = require('./routes/auth');
 const adminRoutes = require('./routes/admin');
@@ -19,7 +23,7 @@ const sosRoutes = require('./routes/sos');
 const fuelRoutes = require('./routes/fuel');
 const complaintsRoutes = require('./routes/complaints');
 const profileRoutes = require('./routes/profile');
-const supportRoutes = require('./routes/support');
+const { router: supportRoutes } = require('./routes/support');
 const fareRoutes = require('./routes/fare');
 const ratingsRoutes = require('./routes/ratings');
 const documentRoutes = require('./routes/documents');
@@ -35,9 +39,10 @@ function isDevPrivateNetworkOrigin(origin) {
     }
 
     const host = url.hostname;
-    if (host === 'localhost' || host === '127.0.0.1') {
+    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
       return true;
     }
+    if (!isIPv4(host)) return false;
 
     if (host.startsWith('10.') || host.startsWith('192.168.')) {
       return true;
@@ -77,52 +82,55 @@ sessionStore.on('error', (error) => {
 
 // Middleware
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
+app.set('trust proxy', config.proxyHops);
+
+function isAllowedOrigin(origin) {
+  return !origin || config.clientOrigins.includes(origin)
+    || (!config.isProduction && isDevPrivateNetworkOrigin(origin));
+}
+
+app.use(['/api', '/uploads/driver-documents'], (req, res, next) => {
+  if (!isAllowedOrigin(req.get('Origin'))) {
+    return res.status(403).json({ code: 'ORIGIN_NOT_ALLOWED', message: 'Origin is not allowed.' });
+  }
+  return next();
+});
 
 app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin) {
-      return callback(null, true);
-    }
-
-    if (config.clientOrigins.includes(origin)) {
-      return callback(null, true);
-    }
-
-    if (!config.isProduction && isDevPrivateNetworkOrigin(origin)) {
-      return callback(null, true);
-    }
-
-    return callback(new Error('Not allowed by CORS'));
-  },
+  origin: (origin, callback) => callback(null, isAllowedOrigin(origin)),
   credentials: true,
 }));
 app.use(helmet({
   crossOriginResourcePolicy: false,
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   contentSecurityPolicy: {
     directives: {
-      imgSrc: ["'self'", 'data:', 'blob:', 'https://*.basemaps.cartocdn.com', 'https://tiles.stadiamaps.com'],
+      imgSrc: [
+        "'self'",
+        'data:',
+        'blob:',
+        'https://tile.openstreetmap.org',
+        'https://*.basemaps.cartocdn.com',
+        'https://tiles.stadiamaps.com',
+      ],
       connectSrc: ["'self'", 'https://translate.googleapis.com'],
     },
   },
 }));
 app.use(express.json({ limit: '10kb' }));
 
-if (
-  (config.isProduction || process.env.ENABLE_API_RATE_LIMIT === 'true') &&
-  process.env.DISABLE_RATE_LIMIT !== 'true'
-) {
-  // Strict limiter — only on auth mutation endpoints (brute-force / credential stuffing protection)
-  // Normal users will never hit this; only automated attacks will.
-  const authLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 20,                   // 20 login/register attempts per IP per window
+const enableRateLimits = (config.isProduction || process.env.ENABLE_API_RATE_LIMIT === 'true')
+  && process.env.DISABLE_RATE_LIMIT !== 'true';
+if (enableRateLimits) {
+  const authLimiter = (max) => rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max,
     standardHeaders: true,
     legacyHeaders: false,
     message: { message: 'Too many attempts. Please try again in 15 minutes.' },
   });
-  app.use('/api/auth/login', authLimiter);
-  app.use('/api/auth/register', authLimiter);
+  app.post('/api/auth/login', authLimiter(20));
+  app.post('/api/auth/register', authLimiter(12));
 
   // Moderate limiter — admin write operations only (not reads/polls)
   const adminWriteLimiter = rateLimit({
@@ -142,7 +150,6 @@ app.use(session({
   store: sessionStore,
   resave: false,
   saveUninitialized: false,
-  rolling: true,
   cookie: {
     httpOnly: true,
     secure: config.session.cookieSecure,
@@ -150,6 +157,27 @@ app.use(session({
     maxAge: 1000 * 60 * 60 * 24, // 1 day
   },
 }));
+
+app.use(['/api', '/uploads/driver-documents'], verifyAccountSession);
+
+function accountRateLimit({ max, windowMs }) {
+  return rateLimit({
+    windowMs,
+    max,
+    keyGenerator: (req) => String(req.session.userId),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: 'Too many requests. Please try again later.' },
+  });
+}
+
+app.use(['/api/geocode', '/api/route'], requireAuth);
+if (enableRateLimits) {
+  app.use(['/api/geocode', '/api/route'], accountRateLimit({ max: 120, windowMs: 60_000 }));
+  app.post('/api/support/contact', requireAuth, accountRateLimit({ max: 8, windowMs: 15 * 60_000 }));
+  app.put(['/api/profile', '/api/profile/password'], requireAuth, accountRateLimit({ max: 15, windowMs: 15 * 60_000 }));
+  app.use(['/api/scan', '/api/complaints/drivers/search'], requireAuth, accountRateLimit({ max: 60, windowMs: 60_000 }));
+}
 
 // Routes
 app.use('/uploads/driver-documents', documentRoutes);
@@ -166,102 +194,7 @@ app.use('/api/support', supportRoutes);
 app.use('/api/fare', fareRoutes);
 app.use('/api/ratings', ratingsRoutes);
 
-// Geocode proxy — keeps the Geoapify key server-side and avoids browser CORS/401
-const GEOAPIFY_KEY = process.env.GEOAPIFY_KEY || '';
-
-app.get('/api/geocode/reverse', async (req, res) => {
-  const { lat, lon, lang } = req.query;
-  if (!lat || !lon) {
-    return res.status(400).json({ message: 'lat and lon are required.' });
-  }
-
-  try {
-    const url = `https://api.geoapify.com/v1/geocode/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&lang=${encodeURIComponent(lang || 'en')}&apiKey=${GEOAPIFY_KEY}`;
-    const response = await fetch(url);
-    const data = await response.json();
-    res.json(data);
-  } catch (err) {
-    console.error('Geocode reverse proxy error:', err.message);
-    res.status(502).json({ message: 'Geocode service unavailable.' });
-  }
-});
-
-app.get('/api/geocode/search', async (req, res) => {
-  const { text, lang, bias, filter, limit } = req.query;
-  if (!text) {
-    return res.status(400).json({ message: 'text is required.' });
-  }
-
-  try {
-    const params = new URLSearchParams({
-      text,
-      lang: lang || 'en',
-      apiKey: GEOAPIFY_KEY,
-    });
-    if (bias) params.set('bias', bias);
-    if (filter) params.set('filter', filter);
-    if (limit) params.set('limit', limit);
-
-    const url = `https://api.geoapify.com/v1/geocode/autocomplete?${params.toString()}`;
-    const response = await fetch(url);
-    const data = await response.json();
-    res.json(data);
-  } catch (err) {
-    console.error('Geocode search proxy error:', err.message);
-    res.status(502).json({ message: 'Geocode service unavailable.' });
-  }
-});
-
-// OSRM route proxy — browser can't call OSRM directly (CORS); we proxy server-side
-// Supports two modes:
-//   Two-point:  ?startLng=X&startLat=Y&endLng=A&endLat=B
-//   Multi-stop: ?waypoints=lng1,lat1;lng2,lat2;lng3,lat3   (semicolon-separated)
-app.get('/api/route', async (req, res) => {
-  const { startLng, startLat, endLng, endLat, waypoints } = req.query;
-
-  let coordsStr;
-  if (waypoints) {
-    coordsStr = waypoints; // already "lng,lat;lng,lat;..."
-  } else if (startLng && startLat && endLng && endLat) {
-    coordsStr = `${startLng},${startLat};${endLng},${endLat}`;
-  } else {
-    return res.status(400).json({ message: 'Missing coordinates.' });
-  }
-
-  // Straight-line fallback using first and last point
-  const parts = coordsStr.split(';');
-  const [fLng, fLat] = parts[0].split(',').map(Number);
-  const [lLng, lLat] = parts[parts.length - 1].split(',').map(Number);
-  const straight = [[fLat, fLng], [lLat, lLng]];
-
-  try {
-    const osrmUrl =
-      `https://router.project-osrm.org/route/v1/driving/` +
-      `${coordsStr}` +
-      `?overview=full&geometries=geojson`;
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-
-    const response = await fetch(osrmUrl, { signal: controller.signal });
-    clearTimeout(timer);
-
-    const data = await response.json();
-
-    if (data.routes?.[0]?.geometry?.coordinates?.length) {
-      // OSRM returns [lng, lat] — flip to [lat, lng] for Leaflet
-      const coords = data.routes[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-      return res.json({ coords });
-    }
-
-    return res.json({ coords: straight });
-  } catch (err) {
-    if (err.name !== 'AbortError') {
-      console.error('OSRM proxy error:', err.message);
-    }
-    return res.json({ coords: straight }); // graceful fallback
-  }
-});
+app.use('/api', createMapsRouter({ geoapifyKey: process.env.GEOAPIFY_KEY }));
 
 
 // Health check
@@ -298,6 +231,14 @@ if (fs.existsSync(clientIndex)) {
   });
 }
 
+app.use((error, _req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error.status === 413) return res.status(413).json({ message: 'Request body is too large.' });
+  if (error.status >= 400 && error.status < 500) return res.status(error.status).json({ message: 'Invalid request.' });
+  console.error('Unhandled request error:', error.code || error.name);
+  return res.status(500).json({ message: 'Server error.' });
+});
+
 async function start() {
   await runMigrations();
   return new Promise((resolve, reject) => {
@@ -313,13 +254,19 @@ async function stop(server) {
   await Promise.all([sessionStore.close(), db.end()]);
 }
 
-if (require.main === module) {
+function launch() {
+  console.log('Starting TrikeSecure and checking database migrations.');
   start().then((server) => {
-    console.log('Server running on port ' + server.address().port);
+    const address = server.address();
+    console.log(address?.port ? 'Server running on port ' + address.port : 'TrikeSecure is listening.');
   }).catch((error) => {
     console.error('Unable to start TrikeSecure:', error.message);
     process.exit(1);
   });
 }
 
-module.exports = { start, stop };
+if (require.main === module) {
+  launch();
+}
+
+module.exports = { launch, start, stop };

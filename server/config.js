@@ -72,6 +72,11 @@ if (clientOrigins.length === 0) {
   throw new Error('CLIENT_ORIGIN must contain at least one allowed origin.');
 }
 
+const proxyHops = Number(process.env.TRUST_PROXY || 0);
+if (!Number.isInteger(proxyHops) || proxyHops < 0) {
+  throw new Error('TRUST_PROXY must be a nonnegative number of trusted proxy hops.');
+}
+
 const dbPassword = requireEnv('DB_PASSWORD', { allowEmpty: true });
 if (isProduction && dbPassword.trim() === '') {
   throw new Error('DB_PASSWORD cannot be empty in production.');
@@ -83,6 +88,7 @@ module.exports = {
   nodeEnv: NODE_ENV,
   isProduction,
   clientOrigins,
+  proxyHops,
   documentUploadDir: path.resolve(process.env.DOCUMENT_UPLOAD_DIR || path.join(__dirname, 'uploads', 'driver-documents')),
   clientBuildDir: path.resolve(process.env.CLIENT_BUILD_DIR || path.join(__dirname, 'public')),
   security: {

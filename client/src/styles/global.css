@@ -17,6 +17,19 @@ body {
 /* ─── Leaflet Overrides ──────────────────────────────────── */
 .leaflet-tile-container { transition: opacity 0.3s ease; }
 
+.trike-map-tiles--dark {
+  filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+}
+
+body.dark-mode .leaflet-control-attribution {
+  background: rgba(15, 23, 42, 0.82);
+  color: #cbd5e1;
+}
+
+body.dark-mode .leaflet-control-attribution a {
+  color: #93c5fd;
+}
+
 .leaflet-popup-content-wrapper {
   border-radius: 16px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);

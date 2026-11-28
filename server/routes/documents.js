@@ -1,7 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const config = require('../config');
-const { getClientRole, hasRole, requireAuth } = require('../auth/sessionAuth');
+const { getClientRole, requireAuth } = require('../auth/sessionAuth');
 const { getPresidentScope } = require('../services/driverState');
 
 const router = express.Router();
@@ -21,12 +21,7 @@ router.get('/:filename', requireAuth, async (req, res, next) => {
 
   try {
     const userId = req.session.userId;
-    const [[account]] = await db.execute('SELECT role, status FROM users WHERE user_id = ?', [userId]);
-    if (!account || account.status !== 'active' || !hasRole(req, account.role)) {
-      return res.status(403).json({ message: 'Document access denied.' });
-    }
-
-    const role = getClientRole(account.role);
+    const role = getClientRole(req.account.role);
     if (role !== 'driver' && role !== 'admin') return res.status(404).json(documentNotFound);
     const isAdmin = role === 'admin';
     const president = isAdmin ? null : await getPresidentScope(db, userId);

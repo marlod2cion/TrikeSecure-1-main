@@ -1,71 +1,61 @@
-import { useRef, useCallback } from 'react';
+import { useRef } from 'react';
 import '../styles/BottomSheet.css';
 
-export default function BottomSheet({ id, children }) {
+export default function BottomSheet({ id, children, collapsed, setCollapsed, labels, hidden = false }) {
   const sheetRef = useRef(null);
-  const draggingRef = useRef(false);
-  const startYRef = useRef(0);
-  const startTranslateRef = useRef(0);
+  const gestureRef = useRef(null);
 
-  const getCurrentTranslateY = useCallback(() => {
-    const transform = window.getComputedStyle(sheetRef.current).transform;
-    if (!transform || transform === 'none') return 0;
-    return new DOMMatrix(transform).m42;
-  }, []);
-
-  const onPointerDown = useCallback((e) => {
-    if (!sheetRef.current) return;
-    draggingRef.current = true;
-    startYRef.current = e.clientY;
+  function onPointerDown(e) {
+    if (!e.isPrimary || e.button !== 0) return;
+    const transform = getComputedStyle(sheetRef.current).transform;
+    gestureRef.current = { y: e.clientY, offset: transform === 'none' ? 0 : new DOMMatrix(transform).m42, dragged: false };
     sheetRef.current.style.transition = 'none';
-    startTranslateRef.current = getCurrentTranslateY();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-  }, [getCurrentTranslateY]);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
 
-  const onPointerMove = useCallback((e) => {
-    if (!draggingRef.current || !sheetRef.current) return;
-    let delta = e.clientY - startYRef.current;
-    let newY = startTranslateRef.current + delta;
-    if (newY < 0) newY = 0;
-    sheetRef.current.style.transform = `translateY(${newY}px)`;
-  }, []);
+  function onPointerMove(e) {
+    const gesture = gestureRef.current;
+    if (!gesture || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const delta = e.clientY - gesture.y;
+    if (Math.abs(delta) > 8) gesture.dragged = true;
+    if (!gesture.dragged) return;
+    const maxOffset = sheetRef.current.offsetHeight - e.currentTarget.offsetHeight;
+    const offset = Math.max(0, Math.min(maxOffset, gesture.offset + delta));
+    sheetRef.current.style.transform = `translateY(${offset}px)`;
+  }
 
-  const onPointerEnd = useCallback(() => {
-    if (!draggingRef.current || !sheetRef.current) return;
-    draggingRef.current = false;
-    sheetRef.current.style.transition = 'transform 0.3s cubic-bezier(0.16, 1, 0.3, 1)';
-    const finalY = getCurrentTranslateY();
-    const height = sheetRef.current.offsetHeight;
-    if (finalY > height * 0.3) {
-      sheetRef.current.style.transform = `translateY(${height - 100}px)`;
-    } else {
-      sheetRef.current.style.transform = 'translateY(0px)';
+  function onPointerEnd(e) {
+    const gesture = gestureRef.current;
+    if (!gesture || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    sheetRef.current.style.transition = '';
+    sheetRef.current.style.transform = '';
+    if (gesture.dragged && e.type === 'pointerup' && Math.abs(e.clientY - gesture.y) >= 32) {
+      setCollapsed(e.clientY > gesture.y);
     }
-  }, [getCurrentTranslateY]);
+  }
 
-  // expose a reset method via the DOM element id
-  // parent can do: document.getElementById(id + '-sheet').resetSheet?.()
-  const reset = useCallback(() => {
-    if (sheetRef.current) {
-      sheetRef.current.style.transition = 'transform 0.3s cubic-bezier(0.16, 1, 0.3, 1)';
-      sheetRef.current.style.transform = 'translateY(0px)';
-    }
-  }, []);
+  const contentId = id + '-sheet-content';
 
   return (
-    <div id={id + '-sheet'} className="sheet-wrapper" ref={sheetRef}
-      style={{ '--reset': reset }}>
-      {/* Drag Handle */}
-      <div
+    <div id={id + '-sheet'} className={collapsed ? 'sheet-wrapper sheet-collapsed' : 'sheet-wrapper'} ref={sheetRef} hidden={hidden}>
+      <button
+        type="button"
         className="drag-handle"
+        aria-expanded={!collapsed}
+        aria-controls={contentId}
+        aria-label={collapsed ? labels.expand : labels.collapse}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerEnd}
         onPointerCancel={onPointerEnd}
+        onClick={(e) => {
+          if (e.detail === 0 || !gestureRef.current?.dragged) setCollapsed((value) => !value);
+          gestureRef.current = null;
+        }}
       >
-        <div className="w-14 h-1.5 bg-gray-300 rounded-full" />
-      </div>
-      <div className="sheet-content hide-scrollbar">
+        <span className="w-14 h-1.5 bg-gray-300 rounded-full" aria-hidden="true" />
+      </button>
+      <div id={contentId} className="sheet-content hide-scrollbar" inert={collapsed}>
         {children}
       </div>
     </div>

@@ -22,6 +22,44 @@ const migrations = [
       if (changes.length) await connection.query('ALTER TABLE sos_alerts ' + changes.join(', '));
     },
   },
+  {
+    version: '002_driver_live_locations',
+    async up(connection) {
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS driver_live_locations (
+          driver_id INT PRIMARY KEY,
+          latitude DECIMAL(10, 8) NOT NULL,
+          longitude DECIMAL(11, 8) NOT NULL,
+          accuracy FLOAT NULL,
+          observed_at_ms BIGINT UNSIGNED NOT NULL,
+          FOREIGN KEY (driver_id) REFERENCES drivers(driver_id) ON DELETE CASCADE
+        ) ENGINE=InnoDB
+      `);
+    },
+  },
+  {
+    version: '003_support_cases',
+    async up(connection) {
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS support_cases (
+          case_id INT AUTO_INCREMENT PRIMARY KEY,
+          reference CHAR(15) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+          user_id INT NOT NULL,
+          subject VARCHAR(120) NOT NULL,
+          message TEXT NOT NULL,
+          status ENUM('open', 'resolved') NOT NULL DEFAULT 'open',
+          created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          resolved_at TIMESTAMP NULL DEFAULT NULL,
+          resolved_by INT NULL,
+          UNIQUE KEY uq_support_reference (reference),
+          KEY idx_support_user_case (user_id, case_id),
+          KEY idx_support_status_case (status, case_id),
+          FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+          FOREIGN KEY (resolved_by) REFERENCES users(user_id) ON DELETE SET NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      `);
+    },
+  },
 ];
 
 async function runMigrations() {

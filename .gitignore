@@ -4,6 +4,7 @@ node_modules/
 dist/
 dist-hostinger/
 server/uploads/
+/server/public/
 /*.sql
 /server/*.sql
 !/server/schema.sql

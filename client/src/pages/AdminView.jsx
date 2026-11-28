@@ -2,7 +2,7 @@ import { createElement, useEffect, useState } from 'react';
 import {
   LayoutDashboard, Users, Shield, AlertTriangle, Route,
   LogOut, Menu, X, Bell, User as UserIcon, Sun, Moon,
-  TrendingUp, Car, AlertOctagon, Settings2, Star, Siren
+  TrendingUp, Car, AlertOctagon, Settings2, Star, Siren, HeadphonesIcon
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { logout } from '../services/api';
@@ -13,6 +13,7 @@ import RatingsTab from '../components/admin/RatingsTab';
 import LiveRidesTab from '../components/admin/LiveRidesTab';
 import ComplaintsTab from '../components/admin/ComplaintsTab';
 import SosAlertsTab from '../components/admin/SosAlertsTab';
+import SupportOperationsTab from '../components/admin/SupportOperationsTab';
 
 function GlassCard({ children, className = '', dm = true }) {
   return (
@@ -108,6 +109,7 @@ export default function AdminView() {
     { id: 'sos', label: 'SOS Alerts', icon: Siren },
     { id: 'complaints', label: 'Complaints', icon: AlertTriangle },
     { id: 'fare_settings', label: 'Fare Settings', icon: Settings2 },
+    { id: 'support', label: 'Support Operations', icon: HeadphonesIcon },
     { id: 'ratings', label: 'Ride Ratings', icon: Star },
   ];
 
@@ -188,8 +190,8 @@ export default function AdminView() {
           </div>
         </header>
 
-        <div className={`flex-1 overflow-auto p-6 sm:p-8 ${activeTab === 'rides' ? 'overflow-hidden p-0' : ''}`}>
-          <div className={activeTab === 'rides' ? 'h-full p-6 sm:p-8 flex flex-col' : 'mx-auto max-w-7xl'}>
+        <div className="flex-1 overflow-auto p-4 sm:p-8">
+          <div className={activeTab === 'rides' ? 'lg:h-full' : 'mx-auto max-w-7xl'}>
             {activeTab === 'overview'   && <OverviewTab dm={dm} onSelectTab={setActiveTab} />}
             {activeTab === 'drivers'    && <DriversTricyclesTab dm={dm} />}
             {activeTab === 'franchises' && <FranchisesTab dm={dm} />}
@@ -197,6 +199,7 @@ export default function AdminView() {
             {activeTab === 'sos'        && <SosAlertsTab dm={dm} />}
             {activeTab === 'complaints' && <ComplaintsTab dm={dm} />}
             {activeTab === 'fare_settings' && <FareSettingsTab dm={dm} />}
+            {activeTab === 'support'   && <SupportOperationsTab dm={dm} />}
             {activeTab === 'ratings'    && <RatingsTab dm={dm} />}
           </div>
         </div>

@@ -1,6 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../db');
+const config = require('../config');
+const { calculateHaversineDistanceKm } = require('../services/geo');
+const { getLatestFareSettings, calculateFareAmount, issueFareQuote, readQuotedFare } = require('../services/fareQuote');
+const { DRIVER_LOCATION_ACTIVE_STATUSES, EXPIRES_AFTER_MS, describeDriverLocation } = require('../services/driverLocation');
 const { getAccountRole, requireAuth, requireRole } = require('../auth/sessionAuth');
 const {
   getDriverAccessContext,
@@ -10,8 +14,6 @@ const {
 
 const ACTIVE_RIDE_STATUSES = ['waiting', 'accepted', 'arrived', 'in_progress'];
 const ACTIVE_RIDE_STATUS_PLACEHOLDERS = ACTIVE_RIDE_STATUSES.map(() => '?').join(', ');
-const DRIVER_LOCATION_ACTIVE_STATUSES = ['accepted', 'arrived', 'in_progress'];
-const driverLocations = new Map();
 
 function parsePositiveInt(value) {
   const parsed = Number(value);
@@ -50,47 +52,6 @@ function isValidCoordinate(lat, lng) {
     && lng <= 180;
 }
 
-function calculateHaversineDistanceKm(lat1, lon1, lat2, lon2) {
-  const R = 6371; // radius in km
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-            Math.sin(dLon/2) * Math.sin(dLon/2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-  return R * c;
-}
-
-function getFreshDriverLocation(driverId) {
-  const location = driverLocations.get(driverId);
-  if (!location) {
-    return null;
-  }
-
-  if (Date.now() - location.updatedAtMs > 2 * 60 * 1000) {
-    driverLocations.delete(driverId);
-    return null;
-  }
-
-  return {
-    lat: location.lat,
-    lng: location.lng,
-    accuracy: location.accuracy,
-    updatedAt: location.updatedAt,
-  };
-}
-
-function attachRuntimeRideDetails(ride) {
-  if (!ride || !ride.assignedDriverId || !DRIVER_LOCATION_ACTIVE_STATUSES.includes(ride.status)) {
-    return ride;
-  }
-
-  return {
-    ...ride,
-    driverLocation: getFreshDriverLocation(ride.assignedDriverId),
-  };
-}
-
 function serializeRide(row) {
   if (!row) {
     return null;
@@ -114,6 +75,7 @@ function serializeRide(row) {
     cancelledAt: row.cancelledAt,
     assignedDriverId: row.assignedDriverId,
     status: row.status,
+    driverLocation: DRIVER_LOCATION_ACTIVE_STATUSES.includes(row.status) ? describeDriverLocation(row) : null,
     commuter: {
       fullName: row.commuterName,
       email: row.commuterEmail,
@@ -172,10 +134,15 @@ async function getRideDetails(executor, requestId) {
         t.body_number AS bodyNumber,
         t.plate_number AS plateNumber,
         t.make_model AS makeModel,
-        t.color
+        t.color,
+        loc.observed_at_ms AS observedAtMs,
+        loc.latitude,
+        loc.longitude,
+        loc.accuracy
       FROM ride_requests r
       INNER JOIN users commuter ON commuter.user_id = r.commuter_id
       LEFT JOIN drivers d ON d.driver_id = r.assigned_driver_id
+      LEFT JOIN driver_live_locations loc ON loc.driver_id = d.driver_id
       LEFT JOIN users driver_user ON driver_user.user_id = d.user_id
       LEFT JOIN todas td ON td.toda_id = d.toda_id
       LEFT JOIN tricycles t ON t.driver_id = d.driver_id AND t.status = 'approved'
@@ -185,7 +152,7 @@ async function getRideDetails(executor, requestId) {
     [requestId],
   );
 
-  return attachRuntimeRideDetails(serializeRide(rows[0] || null));
+  return serializeRide(rows[0]);
 }
 
 function requireRideOwner(ride, req, driverContext = null) {
@@ -254,21 +221,20 @@ async function transitionAssignedDriverRide(req, res, options) {
       [toStatus, requestId],
     );
 
-    let clearLocation = false;
     if (toStatus === 'completed') {
-      // Only clear the in-memory driver location when this was the last active ride
       const [remaining] = await conn.query(
         `SELECT COUNT(*) AS cnt FROM ride_requests
          WHERE assigned_driver_id = ? AND status IN ('accepted', 'arrived', 'in_progress') AND request_id <> ?`,
         [driverContext.driverId, requestId],
       );
-      clearLocation = remaining[0].cnt === 0;
+      if (remaining[0].cnt === 0) {
+        await conn.execute('DELETE FROM driver_live_locations WHERE driver_id = ?', [driverContext.driverId]);
+      }
     }
 
     const ride = await getRideDetails(conn, requestId);
 
     await conn.commit();
-    if (clearLocation) driverLocations.delete(driverContext.driverId);
     return res.json({
       message: successMessage,
       requestId,
@@ -290,14 +256,39 @@ async function lockDriverAccessContext(conn, userId) {
   return getDriverAccessContext(conn, userId);
 }
 
+function farePoints(body = {}) {
+  const [pickupLat, pickupLng, dropoffLat, dropoffLng] = [
+    body.pickupLat, body.pickupLng, body.dropoffLat, body.dropoffLng,
+  ].map((value) => typeof value === 'number' || (typeof value === 'string' && value.trim()) ? normalizeNullableNumber(value) : null);
+  const points = [pickupLat, pickupLng, dropoffLat, dropoffLng];
+  const valid = isValidCoordinate(pickupLat, pickupLng) && isValidCoordinate(dropoffLat, dropoffLng);
+  return { points, valid };
+}
+
+router.post('/quote', requireAuth, requireRole('commuter'), async (req, res) => {
+  const { points, valid } = farePoints(req.body);
+  if (!valid) return res.status(400).json({ message: 'Set valid pickup and dropoff locations first.' });
+
+  try {
+    const amount = calculateFareAmount(await getLatestFareSettings(db), points);
+    if (!Number.isFinite(amount)) {
+      return res.status(503).json({ code: 'FARE_SETTINGS_UNAVAILABLE', message: 'Fare settings are unavailable.' });
+    }
+    res.set('Cache-Control', 'no-store');
+    return res.json(issueFareQuote({ userId: req.session.userId, points, amount, secret: config.security.sessionSecret }));
+  } catch (error) {
+    console.error('Fare quote failed:', error.code || error.name);
+    return res.status(500).json({ message: 'Could not calculate the fare quote.' });
+  }
+});
+
 // POST /api/rides/request - commuter creates a ride request
 router.post('/request', requireAuth, requireRole('commuter'), async (req, res) => {
-  const pickup = typeof req.body.pickup === 'string' ? req.body.pickup.trim() : '';
-  const dropoff = typeof req.body.dropoff === 'string' ? req.body.dropoff.trim() : '';
-  const pickupLat = normalizeNullableNumber(req.body.pickupLat);
-  const pickupLng = normalizeNullableNumber(req.body.pickupLng);
-  const dropoffLat = normalizeNullableNumber(req.body.dropoffLat);
-  const dropoffLng = normalizeNullableNumber(req.body.dropoffLng);
+  const body = req.body || {};
+  const pickup = typeof body.pickup === 'string' ? body.pickup.trim() : '';
+  const dropoff = typeof body.dropoff === 'string' ? body.dropoff.trim() : '';
+  const { points, valid } = farePoints(body);
+  const [pickupLat, pickupLng, dropoffLat, dropoffLng] = points;
 
   if (!pickup) {
     return res.status(400).json({ message: 'Pickup location is required.' });
@@ -328,17 +319,16 @@ router.post('/request', requireAuth, requireRole('commuter'), async (req, res) =
     }
 
     let fareAmount = null;
-    if (isValidCoordinate(pickupLat, pickupLng) && isValidCoordinate(dropoffLat, dropoffLng)) {
-      const distanceKm = calculateHaversineDistanceKm(pickupLat, pickupLng, dropoffLat, dropoffLng);
-      const [fareRows] = await conn.query('SELECT * FROM fare_settings ORDER BY effective_date DESC, id DESC LIMIT 1');
-      if (fareRows.length > 0) {
-        const { base_fare, base_distance_km, per_km_rate } = fareRows[0];
-        let calc = Number(base_fare);
-        if (distanceKm > base_distance_km) {
-          calc += (distanceKm - base_distance_km) * Number(per_km_rate);
-        }
-        fareAmount = Math.round(calc * 100) / 100;
+    if (body.quoteToken !== undefined) {
+      fareAmount = valid ? readQuotedFare({
+        token: body.quoteToken, userId: req.session.userId, points, secret: config.security.sessionSecret,
+      }) : null;
+      if (fareAmount === null) {
+        await conn.rollback();
+        return res.status(409).json({ code: 'FARE_QUOTE_INVALID', message: 'Refresh the fare quote before booking.' });
       }
+    } else if (valid) {
+      fareAmount = calculateFareAmount(await getLatestFareSettings(conn), points);
     }
 
     const [result] = await conn.query(
@@ -370,7 +360,7 @@ router.post('/request', requireAuth, requireRole('commuter'), async (req, res) =
     });
   } catch (error) {
     await conn.rollback();
-    console.error('Ride request error:', error);
+    console.error('Ride request error:', error.code || error.name);
     return res.status(500).json({ message: 'Server error.' });
   } finally {
     conn.release();
@@ -379,6 +369,7 @@ router.post('/request', requireAuth, requireRole('commuter'), async (req, res) =
 
 // GET /api/rides/active - current waiting/accepted ride for this account
 router.get('/active', requireAuth, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   const role = getAccountRole(req);
 
   try {
@@ -432,6 +423,7 @@ router.get('/active', requireAuth, async (req, res) => {
 
 // GET /api/rides/:id/status - ride status for the commuter or assigned driver
 router.get('/:id/status', requireAuth, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   const requestId = parsePositiveInt(req.params.id);
 
   if (!requestId) {
@@ -462,10 +454,13 @@ router.get('/:id/status', requireAuth, async (req, res) => {
 
 // POST /api/rides/:id/driver-location - assigned driver shares live location during an active ride
 router.post('/:id/driver-location', requireAuth, requireRole('driver'), async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   const requestId = parsePositiveInt(req.params.id);
   const lat = normalizeNullableNumber(req.body.lat);
   const lng = normalizeNullableNumber(req.body.lng);
   const accuracy = normalizeNullableNumber(req.body.accuracy);
+  const now = Date.now();
+  const observedAt = req.body.observedAtMs ?? now;
 
   if (!requestId) {
     return res.status(400).json({ message: 'Invalid ride request ID.' });
@@ -475,61 +470,71 @@ router.post('/:id/driver-location', requireAuth, requireRole('driver'), async (r
     return res.status(400).json({ message: 'A valid driver location is required.' });
   }
 
+  if (!Number.isSafeInteger(observedAt) || observedAt > now + 30_000 || observedAt <= now - EXPIRES_AFTER_MS) {
+    return res.status(400).json({ message: 'A recent GPS update is required.' });
+  }
+
+  let conn;
   try {
-    const driverContext = await getDriverAccessContext(db, req.session.userId);
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+    const driverContext = await lockDriverAccessContext(conn, req.session.userId);
     const accessMessage = getDriverAccessMessage(driverContext);
 
     if (accessMessage) {
+      await conn.rollback();
       return res.status(403).json({
         message: accessMessage,
         onboardingState: driverContext || null,
       });
     }
 
-    if (!driverContext.driverId) {
-      return res.status(403).json({ message: 'Driver profile not found.' });
-    }
-
-    const [rows] = await db.query(
+    const [rows] = await conn.execute(
       `
-        SELECT request_id, assigned_driver_id, status
+        SELECT status
         FROM ride_requests
         WHERE request_id = ? AND assigned_driver_id = ?
-        LIMIT 1
+        FOR UPDATE
       `,
       [requestId, driverContext.driverId],
     );
 
     if (rows.length === 0) {
+      await conn.rollback();
       return res.status(404).json({ message: 'Ride request not found.' });
     }
 
     if (!DRIVER_LOCATION_ACTIVE_STATUSES.includes(rows[0].status)) {
-      driverLocations.delete(driverContext.driverId);
+      await conn.rollback();
       return res.status(409).json({ message: 'Driver location can only be shared during an active ride.' });
     }
 
-    const updatedAt = new Date().toISOString();
-    driverLocations.set(driverContext.driverId, {
-      lat,
-      lng,
-      accuracy,
-      updatedAt,
-      updatedAtMs: Date.now(),
-    });
+    await conn.execute(
+      `INSERT INTO driver_live_locations (driver_id, latitude, longitude, accuracy, observed_at_ms)
+        VALUES (?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+          latitude = IF(observed_at_ms < VALUES(observed_at_ms), VALUES(latitude), latitude),
+          longitude = IF(observed_at_ms < VALUES(observed_at_ms), VALUES(longitude), longitude),
+          accuracy = IF(observed_at_ms < VALUES(observed_at_ms), VALUES(accuracy), accuracy),
+          observed_at_ms = GREATEST(observed_at_ms, VALUES(observed_at_ms))`,
+      [driverContext.driverId, lat, lng, accuracy >= 0 && accuracy <= 40_100_000 ? accuracy : null, Math.min(now, observedAt)],
+    );
+    const [[location]] = await conn.execute(
+      'SELECT latitude, longitude, accuracy, observed_at_ms AS observedAtMs FROM driver_live_locations WHERE driver_id = ?',
+      [driverContext.driverId],
+    );
+    await conn.commit();
 
     return res.json({
       message: 'Driver location updated.',
-      driverLocation: getFreshDriverLocation(driverContext.driverId),
+      driverLocation: describeDriverLocation(location),
     });
   } catch (error) {
-    console.error('Driver ride location update error:', {
-      message: error.message,
-      code: error.code,
-      sql: error.sql,
-      stack: error.stack,
-    });
+    if (conn) await conn.rollback();
+    console.error('Driver ride location update error:', error.code || error.name);
     return res.status(500).json({ message: 'Server error.' });
+  } finally {
+    conn?.release();
   }
 });
 
@@ -954,6 +959,5 @@ router.get('/driver-history', requireAuth, requireRole('driver'), async (req, re
   }
 });
 
-router.getDriverLocations = () => driverLocations;
 module.exports = router;
 

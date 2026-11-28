@@ -15,7 +15,13 @@ const readAccounts = require('../../scripts/qa-accounts.cjs');
 
 const port = 5273;
 const origin = 'http://127.0.0.1:' + port;
-const tileHosts = ['a.basemaps.cartocdn.com', 'b.basemaps.cartocdn.com', 'c.basemaps.cartocdn.com', 'tiles.stadiamaps.com'];
+const tileHosts = [
+  'tile.openstreetmap.org',
+  'a.basemaps.cartocdn.com',
+  'b.basemaps.cartocdn.com',
+  'c.basemaps.cartocdn.com',
+  'tiles.stadiamaps.com',
+];
 const tile = new BytesValue(
   BytesValue.Type.BASE64,
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFDoAAAAASUVORK5CYII=',
@@ -106,13 +112,16 @@ async function signIn(driver, credentials) {
   if (skip && await skip.isDisplayed()) await skip.click();
 }
 
-async function waitForTile(browser, urlPart) {
+async function waitForTile(browser, urlParts, selector = '.leaflet-tile') {
   const { driver, checkFixtures } = browser;
+  const parts = Array.isArray(urlParts) ? urlParts : [urlParts];
   await driver.wait(async () => {
     checkFixtures();
-    return driver.executeScript((part) => [...document.querySelectorAll('.leaflet-tile')]
-      .some((image) => image.src.includes(part) && image.complete && image.naturalWidth > 0), urlPart);
-  }, 12000, 'Expected a loaded map tile for ' + urlPart, 150);
+    return driver.executeScript((expectedParts, tileSelector) => [...document.querySelectorAll(tileSelector)]
+      .some((image) => image.complete
+        && image.naturalWidth > 0
+        && expectedParts.some((part) => image.src.includes(part))), parts, selector);
+  }, 12000, 'Expected a loaded map tile for ' + parts.join(' or ') + ' (' + selector + ')', 150);
 }
 
 async function api(route, { method = 'GET', cookie, data } = {}) {
@@ -129,28 +138,218 @@ async function apiSession(account) {
   return cookie;
 }
 
+async function registerBrowserCommuter() {
+  const username = 'qa_browser_' + randomUUID().slice(0, 8);
+  const account = { email: username + '@example.invalid', password: 'Qa-Browser-Synthetic!42' };
+  const response = await api('/api/auth/register', {
+    method: 'POST', data: { ...account, username, fullName: 'QA Browser Commuter', role: 'commuter' },
+  });
+  assert.equal(response.status, 201);
+  return account;
+}
+
 test('the deployment frontend restores sign-in and renders map tiles in both themes', async (t) => {
   const browser = await startBrowser(t);
   const { driver } = browser;
   await signIn(driver, accounts.commuter);
-  await waitForTile(browser, '/voyager/');
+  await waitForTile(browser, ['tile.openstreetmap.org', '/voyager/']);
   await driver.executeScript(() => localStorage.setItem('darkMode', 'enabled'));
   await driver.navigate().refresh();
   await visible(driver, tutorialButton);
-  await waitForTile(browser, 'dark');
+  await driver.wait(async () => {
+    browser.checkFixtures();
+    return driver.executeScript(() => (
+      [...document.querySelectorAll('.trike-map-tiles--dark .leaflet-tile')]
+        .some((image) => image.src.includes('tile.openstreetmap.org') && image.complete && image.naturalWidth > 0)
+      || [...document.querySelectorAll('.leaflet-tile')]
+        .some((image) => image.src.includes('dark') && image.complete && image.naturalWidth > 0)
+    ));
+  }, 12000, 'Expected a loaded dark-mode map tile', 150);
+});
+
+test('location search keeps the newest results and supports landmarks and map pins during provider outages', async (t) => {
+  const { driver } = await startBrowser(t);
+  await signIn(driver, accounts.commuter);
+  await driver.executeScript(() => {
+    const appFetch = window.fetch.bind(window);
+    window.qaLocations = { queries: [], routes: [] };
+    const json = (body, status = 200) => Response.json(body, { status });
+    const place = (name, city, lat, lon) => ({
+      properties: { formatted: name + ', ' + city + ', Batangas', name, city, state: 'Batangas', lat, lon },
+    });
+    window.fetch = (input, options) => {
+      const url = new URL(input, window.location.href);
+      if (url.pathname === '/api/geocode/search') {
+        const text = url.searchParams.get('text');
+        window.qaLocations.queries.push(text);
+        if (text === 'Delayed address') {
+          window.qaLocations.olderSignal = options.signal;
+          return new Promise((resolve) => {
+            window.qaLocations.releaseOlder = () => {
+              resolve(json({ features: [place('Old result', 'Nasugbu', 14.07, 120.63)] }));
+            };
+          });
+        }
+        if (text === 'New address') return Promise.resolve(json({ features: [
+          place('San Jose', 'Nasugbu', 14.08, 120.63),
+          place('San Jose', 'Lian', 14.04, 120.65),
+        ] }));
+        if (text === 'Palengke') return Promise.resolve(json({ code: 'GEOCODING_UNAVAILABLE' }, 503));
+        return Promise.resolve(json({ features: [] }));
+      }
+      if (url.pathname === '/api/geocode/reverse') {
+        return Promise.resolve(json({ code: 'GEOCODING_UNAVAILABLE' }, 503));
+      }
+      if (url.pathname === '/api/route') {
+        const query = Object.fromEntries(url.searchParams);
+        window.qaLocations.routes.push(query);
+        return Promise.resolve(json({
+          coords: [[Number(query.startLat), Number(query.startLng)], [Number(query.endLat), Number(query.endLng)]],
+        }));
+      }
+      return appFetch(input, options);
+    };
+  });
+
+  const pickup = By.css('[data-tour="pickup-field"]');
+  const destination = By.css('[data-tour="destination-field"]');
+  const searchBox = By.css('dialog[open] input[role="combobox"]');
+  const dialogText = By.css('dialog[open]');
+  const option = By.css('dialog[open] [role="option"]');
+  const chooseMap = By.xpath('//dialog[@open]//button[normalize-space(.)="Choose on map"]');
+  const confirmPin = By.xpath('//div[contains(@class,"v-pin-confirm-banner")]//button[normalize-space(.)="Confirm pin"]');
+  await (await visible(driver, pickup)).click();
+  const input = await visible(driver, searchBox);
+  await input.sendKeys('Delayed address');
+  await driver.wait(() => driver.executeScript(() => Boolean(window.qaLocations.releaseOlder)), 5000);
+  await input.sendKeys(Key.chord(Key.CONTROL, 'a'), 'New address');
+  await driver.wait(async () => (await driver.findElements(option)).length === 2, 5000);
+  const locations = await Promise.all((await driver.findElements(option)).map((item) => item.getText()));
+  assert.match(locations[0], /San Jose.*Nasugbu/s);
+  assert.match(locations[1], /San Jose.*Lian/s);
+  assert.equal(await driver.executeScript(() => window.qaLocations.olderSignal.aborted), true);
+  await driver.executeAsyncScript((done) => {
+    window.qaLocations.releaseOlder();
+    requestAnimationFrame(() => done());
+  });
+  assert.doesNotMatch(await (await visible(driver, dialogText)).getText(), /Old result/);
+
+  await input.sendKeys(Key.chord(Key.CONTROL, 'a'), 'zzzz no matches');
+  await driver.wait(async () => /No places found/.test(await (await driver.findElement(dialogText)).getText()), 5000);
+  await input.sendKeys(Key.chord(Key.CONTROL, 'a'), 'Palengke');
+  await driver.wait(async () => /Online search is temporarily unavailable/.test(await (await driver.findElement(dialogText)).getText()), 5000);
+  assert.match(await (await visible(driver, option)).getText(), /Nasugbu Public Market/);
+  await input.sendKeys(Key.ARROW_DOWN, Key.ENTER);
+  await driver.wait(async () => /Nasugbu Public Market/.test(await (await driver.findElement(pickup)).getText()), 5000);
+  assert.deepEqual(await driver.executeScript(() => window.qaLocations.queries), [
+    'Delayed address', 'New address', 'zzzz no matches', 'Palengke',
+  ]);
+
+  await (await visible(driver, destination)).click();
+  await (await visible(driver, chooseMap)).click();
+  await (await visible(driver, confirmPin)).click();
+  await driver.wait(async () => /^-?\d+\.\d+, -?\d+\.\d+$/.test(await (await driver.findElement(destination)).getText()), 5000);
+  const route = await driver.wait(() => driver.executeScript(() => window.qaLocations.routes.at(-1) || null), 5000);
+  assert.equal(Number(route.startLat), 14.07068);
+  assert.equal(Number(route.startLng), 120.63089);
+
+  await (await visible(driver, pickup)).click();
+  await (await visible(driver, chooseMap)).click();
+  await (await visible(driver, confirmPin)).click();
+  await driver.wait(async () => /^-?\d+\.\d+, -?\d+\.\d+$/.test(await (await driver.findElement(pickup)).getText()), 5000);
+});
+
+test('a GPS-denied commuter can adjust a pickup, see route estimates, and book the quoted fare', async (t) => {
+  const { driver } = await startBrowser(t);
+  const commuter = await registerBrowserCommuter();
+  await signIn(driver, commuter);
+  const session = await driver.manage().getCookie('sid');
+  const cookie = 'sid=' + session.value;
+  let bookedRideId;
+  t.after(async () => {
+    if (bookedRideId) {
+      assert.equal((await api('/api/rides/' + bookedRideId + '/cancel', { method: 'POST', cookie })).status, 200);
+    }
+  });
+  await driver.executeScript(() => {
+    window.qaRoad = true;
+    const appFetch = window.fetch.bind(window);
+    window.fetch = (input, options) => {
+      const url = new URL(input, window.location.href);
+      if (url.pathname === '/api/geocode/reverse') return Promise.resolve(Response.json({ features: [] }));
+      if (url.pathname === '/api/route') {
+        const coordinates = ['startLat', 'startLng', 'endLat', 'endLng'].map((key) => Number(url.searchParams.get(key)));
+        return Promise.resolve(Response.json({
+          coords: [coordinates.slice(0, 2), coordinates.slice(2)],
+          routeType: window.qaRoad ? 'road' : 'straight-line',
+          distanceMeters: window.qaRoad ? 4200 : 1000,
+          durationSeconds: window.qaRoad ? 720 : null,
+        }));
+      }
+      return appFetch(input, options);
+    };
+  });
+
+  const gps = By.xpath('//button[normalize-space(.)="Use my location"]');
+  const adjustPickup = By.xpath('//button[normalize-space(.)="Adjust pickup pin"]');
+  const confirm = By.xpath('//div[contains(@class,"v-pin-confirm-banner")]//button[normalize-space(.)="Confirm pin"]');
+  const pickup = By.css('[data-tour="pickup-field"]');
+  const destination = By.css('[data-tour="destination-field"]');
+  const preview = By.css('section[aria-label="Trip preview"]');
+  const quote = By.css('[data-testid="fare-quote"]');
+  const book = By.css('[data-tour="book-button"]');
+  await (await visible(driver, gps)).click();
+  await visible(driver, By.xpath('//*[@role="status" and contains(., "Location access is off")]'));
+  await driver.executeScript(() => {
+    Object.defineProperty(navigator, 'geolocation', { value: {
+      getCurrentPosition: (resolve) => resolve({ coords: { latitude: 14.068, longitude: 120.632, accuracy: 180 } }),
+    } });
+  });
+  await (await visible(driver, gps)).click();
+  const warning = By.xpath('//*[@role="status" and contains(., "±180 m")]');
+  await visible(driver, warning);
+  await (await visible(driver, adjustPickup)).click();
+  await (await visible(driver, confirm)).click();
+  await driver.wait(async () => (await driver.findElements(warning)).length === 0, 5000);
+  assert.match(await (await visible(driver, pickup)).getText(), /^14\.068\d*, 120\.632\d*$/);
+
+  async function selectLandmark(name) {
+    await (await visible(driver, destination)).click();
+    const item = By.xpath('//dialog[@open]//button[.//span[normalize-space(.)="' + name + '"]]');
+    await (await visible(driver, item)).click();
+  }
+  await selectLandmark('Nasugbu Public Market');
+  await driver.wait(async () => {
+    const rows = await driver.findElements(preview);
+    return rows.length > 0 && /Road distance.*4\.2 km.*Estimated time.*12 min/s.test(await rows[0].getText());
+  }, 8000);
+  await visible(driver, quote);
+
+  await driver.executeScript(() => { window.qaRoad = false; });
+  await selectLandmark('Plaza de Roxas');
+  await driver.wait(async () => {
+    const rows = await driver.findElements(preview);
+    return rows.length > 0 && (await rows[0].getText()).includes('Road directions and ETA are unavailable.');
+  }, 8000);
+  assert.doesNotMatch(await (await visible(driver, preview)).getText(), /Estimated time/);
+  const displayedFare = Number((await (await visible(driver, quote)).getText()).replace('₱', ''));
+  assert.ok(Number.isFinite(displayedFare));
+  await driver.wait(until.elementIsEnabled(await visible(driver, book)), 5000);
+  await (await visible(driver, book)).click();
+  const ride = await driver.wait(async () => {
+    const response = await api('/api/rides/active', { cookie });
+    assert.equal(response.status, 200);
+    return (await response.json()).ride;
+  }, 6000);
+  bookedRideId = ride.requestId;
+  assert.equal(ride.fareAmount, displayedFare);
 });
 
 test('keyboard cancellation, failed submission, retry, and SOS receipt use the real commuter workflow', async (t) => {
   const { driver } = await startBrowser(t);
   const driverCookie = await apiSession(accounts.driver);
   const lguCookie = await apiSession(accounts.lgu);
-  const username = 'qa_browser_' + randomUUID().slice(0, 8);
-  const commuter = { email: username + '@example.invalid', password: 'Qa-Browser-Synthetic!42' };
-  const registration = await api('/api/auth/register', {
-    method: 'POST',
-    data: { ...commuter, username, fullName: 'QA Browser Commuter', role: 'commuter' },
-  });
-  assert.equal(registration.status, 201);
+  const commuter = await registerBrowserCommuter();
   await signIn(driver, commuter);
   const session = await driver.manage().getCookie('sid');
   const booking = await api('/api/rides/request', {
@@ -216,4 +415,100 @@ test('keyboard cancellation, failed submission, retry, and SOS receipt use the r
   await (await visible(driver, dialogButton('Close'))).click();
   for (const action of ['arrive', 'start', 'complete']) assert.equal((await drive(action)).status, 200);
   rideCompleted = true;
+});
+
+test('mobile panel keyboard controls, stale tracking, and the LGU support queue work in Chrome', async (t) => {
+  const { driver } = await startBrowser(t);
+  const commuter = await registerBrowserCommuter();
+  const driverCookie = await apiSession(accounts.driver);
+  const button = (text) => By.xpath('//button[normalize-space(.)="' + text + '"]');
+  await driver.sendDevToolsCommand('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+  });
+  await signIn(driver, commuter);
+  const handle = await visible(driver, By.css('button[aria-controls="commuter-sheet-content"]'));
+  await handle.sendKeys(Key.ENTER);
+  assert.equal(await handle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await driver.executeScript(() => document.querySelector('#commuter-sheet-content').inert), true);
+  await handle.sendKeys(Key.SPACE);
+  assert.equal(await handle.getAttribute('aria-expanded'), 'true');
+  const pickup = await visible(driver, By.css('[data-tour="pickup-field"]'));
+  assert.ok(await driver.executeScript((element) => element.clientHeight >= 44, pickup));
+
+  const commuterSession = await driver.manage().getCookie('sid');
+  const booking = await api('/api/rides/request', {
+    method: 'POST', cookie: 'sid=' + commuterSession.value,
+    data: { pickup: 'QA Plaza', dropoff: 'QA Market', pickupLat: 14.072, pickupLng: 120.629, dropoffLat: 14.077, dropoffLng: 120.632 },
+  });
+  assert.equal(booking.status, 201);
+  const ride = '/api/rides/' + (await booking.json()).requestId;
+  const drive = (action, data) => api(ride + '/' + action, { method: 'POST', cookie: driverCookie, data });
+  assert.equal((await drive('accept')).status, 200);
+  t.after(async () => {
+    for (const action of ['arrive', 'start', 'complete']) assert.equal((await drive(action)).status, 200);
+  });
+  const recorded = await drive('driver-location', { lat: 14.071, lng: 120.628, accuracy: 8, observedAtMs: Date.now() - 34_000 });
+  assert.equal(recorded.status, 200);
+  await driver.navigate().refresh();
+  await visible(driver, By.xpath('//p[contains(., "Driver location is stale")]'));
+
+  async function openSupport() {
+    await (await visible(driver, By.css('[data-tour="nav-account"]'))).click();
+    await (await visible(driver, button('Support'))).click();
+  }
+  await openSupport();
+  await (await visible(driver, By.xpath('//label[normalize-space(.)="Subject"]/input'))).sendKeys('QA Location search');
+  await (await visible(driver, By.xpath('//label[normalize-space(.)="Message"]/textarea'))).sendKeys('A synthetic support request from the mobile booking flow.');
+  await (await visible(driver, button('Send request'))).click();
+  const receipt = await (await visible(driver, By.css('[data-testid="support-receipt"]'))).getText();
+  const reference = receipt.match(/TS-[0-9A-F]{12}/)?.[0];
+  assert.ok(reference, receipt);
+
+  await driver.sendDevToolsCommand('Emulation.clearDeviceMetricsOverride', {});
+  await driver.manage().deleteAllCookies();
+  await driver.get(origin + '/admin');
+  await (await visible(driver, By.id('admin-email'))).sendKeys(accounts.lgu.email);
+  await (await visible(driver, By.id('admin-pass'))).sendKeys(accounts.lgu.password);
+  await (await visible(driver, By.css('form button[type="submit"]'))).click();
+  await (await visible(driver, By.xpath('//nav//button[normalize-space(.)="Live Rides"]'))).click();
+  await visible(driver, By.xpath('//p[contains(., "Driver location is stale")]'));
+  const gpsMarker = await visible(driver, By.css('.leaflet-marker-pane [title="Driver"]'));
+  assert.ok(await driver.executeScript((element) => Number(element.parentElement.style.opacity) < 1, gpsMarker));
+  await (await visible(driver, button('Support Operations'))).click();
+  await visible(driver, By.xpath('//h3[normalize-space(.)="Geoapify location search"]'));
+  await (await visible(driver, By.xpath('//label[normalize-space(.)="Case reference"]/input'))).sendKeys(reference);
+  await (await visible(driver, button('Find case'))).click();
+  await (await visible(driver, button('Mark resolved'))).click();
+  await visible(driver, By.xpath('//p[@role="status" and contains(., "' + reference + ' resolved")]'));
+
+  await driver.manage().deleteAllCookies();
+  await signIn(driver, commuter);
+  await openSupport();
+  await visible(driver, By.xpath('//li//p[contains(., "' + reference + '") and contains(., "Resolved")]'));
+});
+
+test('a commuter can change their password and the previous session is revoked', async (t) => {
+  const { driver } = await startBrowser(t);
+  const account = await registerBrowserCommuter();
+  const priorSession = await apiSession(account);
+  const button = (text) => By.xpath('//button[normalize-space(.)="' + text + '"]');
+  await signIn(driver, account);
+  await (await visible(driver, By.css('[data-tour="nav-account"]'))).click();
+  await (await visible(driver, button('Profile'))).click();
+  const current = await visible(driver, By.css('input[autocomplete="current-password"]'));
+  await current.sendKeys('Synthetic-Wrong8!');
+  const newPassword = 'QA-Browser-Updated!78';
+  await (await visible(driver, By.id('profile-new-password'))).sendKeys(newPassword);
+  await (await visible(driver, By.id('profile-confirm-password'))).sendKeys(newPassword);
+  const save = await visible(driver, button('Update Password'));
+  await save.click();
+  await visible(driver, By.xpath('//*[normalize-space(text())="Current password is incorrect."]'));
+  await current.clear();
+  await current.sendKeys(account.password);
+  await save.click();
+  await visible(driver, By.xpath('//*[normalize-space(text())="Password updated. Other sessions have been signed out."]'));
+  assert.equal((await api('/api/auth/me', { cookie: priorSession })).status, 401);
+  await driver.navigate().refresh();
+  await visible(driver, tutorialButton);
+  await apiSession({ ...account, password: newPassword });
 });

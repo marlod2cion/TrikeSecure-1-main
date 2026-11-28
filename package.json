@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "description": "TrikeSecure Full Stack App",
   "scripts": {
+    "build": "npm ci --prefix client --include=dev && npm ci --prefix server --omit=dev && npm run build --prefix client -- --outDir ../server/public --emptyOutDir",
+    "start": "node app.js",
     "dev": "concurrently \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
     "dev:server": "npm run dev --prefix server",
     "dev:client": "npm run dev --prefix client",

@@ -1,4 +1,26 @@
-# Hostinger ZIP deployment
+# Hostinger deployment
+
+## Deploy from GitHub
+
+In hPanel, create a **Node.js Web App** and choose **Import your Git repository**. Connect GitHub and select `marlod2cion/TrikeSecure-1-main`.
+
+| Setting | Value |
+| --- | --- |
+| Framework preset | Express.js |
+| Branch | `main` |
+| Node version | `22.x` |
+| Root directory | `./` |
+| Build command | `npm run build` |
+| Package manager | `npm` |
+| Output directory | `.` |
+| Entry file | `app.js` |
+| Start command (if shown) | `npm start` |
+
+The build installs dependencies from the client and server lockfiles and writes the React build to `server/public`. Express serves the frontend and `/api` from the same domain. Add the environment variables listed below in hPanel, including an absolute `DOCUMENT_UPLOAD_DIR` outside the deployment directory for persistent uploads.
+
+After the initial deployment, check that auto-deployment is on for `main`. A push to `main` triggers a new build. In hPanel **Deployments**, check that the new deployment shows the pushed commit. Once it succeeds, open the homepage and `/api/ready` to check the frontend and database connection. The existing manually triggered GitHub Actions SSH deployment is a separate path.
+
+## Deploy from a ZIP
 
 ## Create the archive
 
@@ -16,16 +38,17 @@ The ZIP has `package.json` and `index.js` at its root, plus the built React app 
 
 1. In hPanel, create a **Web App / Node.js website** and choose **Upload your website files**. Upload the ZIP in that deployment flow, not to `public_html` in File Manager. This requires a Hostinger plan that supports Node.js web apps.
 2. Choose Node.js 20, 22, or 24. Select **Express.js** if asked for the framework. Set the entry file to `index.js` and the start command to `npm start` if Hostinger does not detect them. The React site is already built, so a build command is unnecessary. Leave the output directory at the detected default; if the form requires one for this server app, use `.` (the ZIP root that contains `index.js`).
-3. Enter the environment variables below in Hostinger's deployment settings. Set `DB_PASSWORD` to the password created for the MySQL user; it is not visible in the screenshot. Hostinger usually uses `localhost` as the MySQL host; confirm it in hPanel if the connection fails.
+3. Enter the environment variables below in Hostinger's deployment settings. Set `DB_PASSWORD` to the password created for the MySQL user. Use `127.0.0.1` for Hostinger MySQL on the same hosting plan.
 4. Deploy, then open `https://YOUR_DOMAIN/api/health`. It should return JSON with `"status":"OK"`. Open the homepage and a nested route directly, then test sign in and a database backed action.
 
 | Variable | Value |
 | --- | --- |
 | `NODE_ENV` | `production` |
-| `CLIENT_ORIGIN` | `https://trikesecure.online` (add the temporary domain as a comma separated origin while testing there) |
+| `CLIENT_ORIGIN` | `https://trikesecure.online,https://www.trikesecure.online` (add the temporary domain as another comma-separated origin while testing there) |
 | `SESSION_SECRET` | A new random secret of at least 32 characters |
 | `SESSION_COOKIE_SECURE` | `true` |
-| `DB_HOST` | `localhost` (or the host shown in hPanel) |
+| `TRUST_PROXY` | `1` when the app is reachable only through one trusted proxy that replaces forwarded headers. Use `0` if clients connect directly. |
+| `DB_HOST` | `127.0.0.1` for Hostinger MySQL on the same hosting plan |
 | `DB_PORT` | `3306` |
 | `DB_NAME` | `u194833956_trikesec` |
 | `DB_USER` | `u194833956_trick` |

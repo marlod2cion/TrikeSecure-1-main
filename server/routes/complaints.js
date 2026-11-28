@@ -1,13 +1,13 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../db');
-const { requireAuth } = require('../auth/sessionAuth');
+const { requireAuth, requireRole } = require('../auth/sessionAuth');
 
-router.use(requireAuth);
+router.use(requireAuth, requireRole('commuter'));
 
 router.get('/drivers/search', async (req, res) => {
-  const { plateNumber } = req.query;
-  const searchQuery = plateNumber ? `%${plateNumber}%` : '%';
+  const plateNumber = typeof req.query.plateNumber === 'string' ? req.query.plateNumber.trim() : '';
+  if (plateNumber.length < 2 || plateNumber.length > 50) return res.json({ drivers: [] });
 
   try {
     const [rows] = await db.query(
@@ -21,10 +21,7 @@ router.get('/drivers/search', async (req, res) => {
           t.status AS tricycle_status,
           t.franchise_expiry,
           d.driver_id,
-          d.license_number,
-          d.contact_number,
           d.membership_status,
-          u.user_id,
           u.full_name,
           td.toda_name,
           f.issue_date AS franchise_issue_date,
@@ -35,11 +32,11 @@ router.get('/drivers/search', async (req, res) => {
         INNER JOIN users u ON u.user_id = d.user_id
         LEFT JOIN todas td ON td.toda_id = t.toda_id
         LEFT JOIN franchises f ON f.tricycle_id = t.tricycle_id AND f.status = 'approved'
-        WHERE t.plate_number LIKE ? AND t.status = 'approved'
+        WHERE (LOCATE(?, t.plate_number) > 0 OR LOCATE(?, t.body_number) > 0) AND t.status = 'approved'
         ORDER BY t.plate_number ASC
         LIMIT 10
       `,
-      [searchQuery]
+      [plateNumber, plateNumber]
     );
 
     const drivers = rows.map((row) => ({
@@ -55,50 +52,51 @@ router.get('/drivers/search', async (req, res) => {
       lguReferenceNo: row.lgu_reference_no,
       driverId: row.driver_id,
       fullName: row.full_name,
-      contactNumber: row.contact_number,
-      licenseNumber: row.license_number,
       membershipStatus: row.membership_status,
       todaName: row.toda_name || '',
     }));
 
     res.json({ drivers });
   } catch (error) {
-    console.error('Driver search error:', error);
+    console.error('Driver search error:', error.code || error.name);
     res.status(500).json({ message: 'Server error.' });
   }
 });
 
 router.post('/', async (req, res) => {
-  const { tricycleId, driverId, complaintType, description } = req.body;
+  const { tricycleId, driverId, complaintType, description } = req.body || {};
   const commuterId = req.session?.userId;
 
-  if (!tricycleId || !driverId) {
+  if (!Number.isSafeInteger(tricycleId) || tricycleId < 1 || !Number.isSafeInteger(driverId) || driverId < 1) {
     return res.status(400).json({ message: 'Tricycle and driver are required.' });
   }
 
-  if (!complaintType) {
+  if (typeof complaintType !== 'string' || !complaintType.trim() || complaintType.length > 100) {
     return res.status(400).json({ message: 'Complaint type is required.' });
   }
 
-  if (!description || !description.trim()) {
+  if (typeof description !== 'string' || !description.trim() || description.length > 4000) {
     return res.status(400).json({ message: 'Incident description is required.' });
   }
 
   try {
-    const [result] = await db.query(
+    const [result] = await db.execute(
       `
         INSERT INTO complaints (commuter_id, tricycle_id, driver_id, complaint_type, description)
-        VALUES (?, ?, ?, ?, ?)
+        SELECT ?, t.tricycle_id, t.driver_id, ?, ?
+        FROM tricycles t
+        WHERE t.tricycle_id = ? AND t.driver_id = ?
       `,
-      [commuterId, tricycleId, driverId, complaintType, description.trim()]
+      [commuterId, complaintType.trim(), description.trim(), tricycleId, driverId]
     );
 
-    res.json({
+    if (!result.affectedRows) return res.status(400).json({ message: 'Select a tricycle and its assigned driver.' });
+    return res.json({
       message: 'Complaint submitted successfully.',
       complaintId: result.insertId,
     });
   } catch (error) {
-    console.error('Complaint submission error:', error);
+    console.error('Complaint submission error:', error.code || error.name);
     res.status(500).json({ message: 'Server error.' });
   }
 });

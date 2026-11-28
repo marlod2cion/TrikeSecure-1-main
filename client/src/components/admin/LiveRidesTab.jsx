@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { MapPin, Navigation, Clock, Car, Users, Loader2, RefreshCw, AlertCircle, User, Route } from 'lucide-react';
+import { MapPin, Navigation, Clock, Car, Loader2, RefreshCw, AlertCircle, User, Route } from 'lucide-react';
 import { getAdminLiveRides } from '../../api';
+import DriverLocationStatus from '../DriverLocationStatus';
+import { driverLocationState, useLocationClock } from '../../utils/driverLocation';
+import { getMapTileConfig } from '../../utils/mapTiles';
 
 /* ── Status config ── */
 const STATUS_CFG = {
@@ -64,129 +67,119 @@ function RideStatusBar({ status }) {
 }
 
 /* ── Leaflet map (lazy-loaded) ── */
-function LiveMap({ rides, selectedId, onSelect, dm }) {
+function rideMapPoint(ride, now) {
+  const state = driverLocationState(ride.driverLocation, now);
+  const tracking = state === 'live' || state === 'stale';
+  const lat = tracking ? ride.driverLocation.lat : ride.pickupLat;
+  const lng = tracking ? ride.driverLocation.lng : ride.pickupLng;
+  return lat == null || lng == null ? null : { coords: [Number(lat), Number(lng)], tracking, state };
+}
+
+function ridePopupContent(ride, point) {
+  const panel = document.createElement('div');
+  const title = document.createElement('strong');
+  title.textContent = ride.commuterName || 'Commuter';
+  panel.append(title);
+  const location = point.tracking
+    ? (point.state === 'live' ? 'Live driver location' : 'Last known driver location')
+    : 'Pickup location';
+  const details = [location, ride.pickupLocation, ride.dropoffLocation ? 'To ' + ride.dropoffLocation : null, ride.driverName];
+  for (const detail of details.filter(Boolean)) {
+    const line = document.createElement('p');
+    line.textContent = detail;
+    panel.append(line);
+  }
+  return panel;
+}
+
+function LiveMap({ rides, selectedId, onSelect, dm, now }) {
   const containerRef = useRef(null);
-  const mapRef       = useRef(null);
-  const markersRef   = useRef({});
+  const markersRef = useRef(new Map());
+  const focusedRef = useRef(null);
+  const [mapApi, setMapApi] = useState(null);
+  const [error, setError] = useState(false);
 
-  // Init map once
   useEffect(() => {
+    let disposed = false;
     let map;
+    const markers = markersRef.current;
     import('../../utils/leafletIcons').then(({ default: L }) => {
-      if (!containerRef.current || mapRef.current) return;
-
+      if (disposed || !containerRef.current) return;
       map = L.map(containerRef.current, {
         center: [14.054, 120.645],
         zoom: 14,
         zoomControl: false,
       });
-
       L.control.zoom({ position: 'bottomright' }).addTo(map);
-
-      L.tileLayer(
-        dm
-          ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-          : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
-        { attribution: '© OpenStreetMap © CARTO', maxZoom: 19 },
-      ).addTo(map);
-
-      mapRef.current = map;
+      const { url, options } = getMapTileConfig(dm);
+      L.tileLayer(url, options).addTo(map);
+      setMapApi({ L, map });
+    }).catch(() => {
+      if (!disposed) setError(true);
     });
 
     return () => {
-      if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; }
+      disposed = true;
+      map?.remove();
+      markers.clear();
+      focusedRef.current = null;
     };
-  }, []); // eslint-disable-line
+  }, [dm]);
 
-  // Update markers when rides change
   useEffect(() => {
-    if (!mapRef.current) return;
-    import('../../utils/leafletIcons').then(({ default: L }) => {
-      const map = mapRef.current;
-      if (!map) return;
-
-      const seen = new Set();
-
-      rides.forEach(ride => {
-        const cfg  = STATUS_CFG[ride.status] || STATUS_CFG.waiting;
-        const hasDriverLoc = ride.driverLat != null && ride.driverLng != null;
-        const lat  = hasDriverLoc ? ride.driverLat  : ride.pickupLat;
-        const lng  = hasDriverLoc ? ride.driverLng  : ride.pickupLng;
-
-        if (!lat || !lng) return;
-
-        const isSelected = ride.requestId === selectedId;
-        const key = `r-${ride.requestId}`;
-        seen.add(key);
-
-        const icon = L.divIcon({
-          className: '',
-          iconSize:  [isSelected ? 44 : 36, isSelected ? 44 : 36],
-          iconAnchor:[isSelected ? 22 : 18, isSelected ? 44 : 36],
-          html: `<div style="
-            width:${isSelected ? 44 : 36}px;height:${isSelected ? 44 : 36}px;
-            border-radius:50%;background:${cfg.color};
-            border:${isSelected ? '3px solid white' : '2px solid rgba(255,255,255,0.5)'};
-            display:flex;align-items:center;justify-content:center;
-            box-shadow:0 4px 16px ${cfg.color}60;
-            cursor:pointer;transition:all .2s;
-          ">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg">
-              <path d="M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z"/>
-            </svg>
-          </div>`,
-        });
-
-        if (markersRef.current[key]) {
-          markersRef.current[key].setLatLng([lat, lng]).setIcon(icon);
-        } else {
-          const marker = L.marker([lat, lng], { icon })
-            .addTo(map)
-            .on('click', () => onSelect(ride.requestId));
-
-          const popup = L.popup({ className: 'rides-popup' }).setContent(`
-            <div style="font-family:system-ui;padding:4px 2px;min-width:160px">
-              <p style="font-weight:900;font-size:13px;margin:0 0 4px">${ride.commuterName || 'Commuter'}</p>
-              <p style="font-size:11px;color:#94a3b8;margin:0 0 2px">${ride.pickupLocation || '--'}</p>
-              <p style="font-size:11px;color:#94a3b8;margin:0">→ ${ride.dropoffLocation || '--'}</p>
-              ${ride.driverName ? `<p style="font-size:11px;font-weight:700;margin:4px 0 0;color:${cfg.color}">Driver: ${ride.driverName}</p>` : ''}
-              <p style="font-size:11px;font-weight:700;margin:4px 0 0">₱${Number(ride.fareAmount||0).toFixed(2)}</p>
-            </div>
-          `);
-          marker.bindPopup(popup);
-          markersRef.current[key] = marker;
-        }
+    if (!mapApi || !mapApi.map.getPane('markerPane')?.isConnected) return;
+    const { L, map } = mapApi;
+    const markers = markersRef.current;
+    const seen = new Set();
+    for (const ride of rides) {
+      const point = rideMapPoint(ride, now);
+      if (!point) continue;
+      const { requestId } = ride;
+      const cfg = STATUS_CFG[ride.status] || STATUS_CFG.waiting;
+      const selected = requestId === selectedId;
+      const size = selected ? 42 : 34;
+      const label = point.tracking ? 'Driver' : 'Pickup';
+      const icon = L.divIcon({
+        className: '',
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
+        html: `<span title="${label}" style="display:grid;place-items:center;width:100%;height:100%;border-radius:50%;background:${cfg.color};border:2px solid white;color:#0f172a;font-weight:900">${point.tracking ? 'D' : 'P'}</span>`,
       });
 
-      // Remove stale markers
-      Object.keys(markersRef.current).forEach(key => {
-        if (!seen.has(key)) {
-          markersRef.current[key].remove();
-          delete markersRef.current[key];
-        }
-      });
-    });
-  }, [rides, selectedId, onSelect]);
-
-  // Pan to selected
-  useEffect(() => {
-    if (!mapRef.current || !selectedId) return;
-    const ride = rides.find(r => r.requestId === selectedId);
-    if (!ride) return;
-    const lat = ride.driverLat ?? ride.pickupLat;
-    const lng = ride.driverLng ?? ride.pickupLng;
-    if (lat && lng) mapRef.current.flyTo([lat, lng], 16, { duration: 0.8 });
-  }, [selectedId, rides]);
+      const popup = ridePopupContent(ride, point);
+      const opacity = point.state === 'stale' ? 0.55 : 1;
+      const marker = markers.get(requestId);
+      if (marker) {
+        marker.setLatLng(point.coords).setIcon(icon).setOpacity(opacity).setPopupContent(popup);
+      } else {
+        markers.set(requestId, L.marker(point.coords, { icon, opacity, title: 'Ride #' + requestId })
+          .addTo(map)
+          .on('click', () => onSelect(requestId))
+          .bindPopup(popup, { className: 'rides-popup' }));
+      }
+      seen.add(requestId);
+      if (selected && focusedRef.current !== requestId) {
+        focusedRef.current = requestId;
+        map.flyTo(point.coords, 16, { duration: 0.8 });
+      }
+    }
+    for (const [id, marker] of markers) {
+      if (seen.has(id)) continue;
+      marker.remove();
+      markers.delete(id);
+    }
+  }, [mapApi, rides, selectedId, onSelect, now]);
 
   return (
-    <div className="relative h-full w-full">
-      <div ref={containerRef} className="h-full w-full rounded-2xl overflow-hidden" />
+    <div className="relative h-[38dvh] min-h-64 w-full lg:h-full">
+      <div ref={containerRef} className="h-full w-full rounded-2xl overflow-hidden" style={{ background: dm ? '#0f172a' : '#f0f2f5' }} />
+      {error && <p role="alert" className="absolute inset-x-0 top-0 bg-white p-3 text-sm font-bold text-red-700">Could not load the map. Ride details are still available.</p>}
     </div>
   );
 }
 
 /* ── Ride card in sidebar ── */
-function RideCard({ ride, selected, dm, onSelect }) {
+function RideCard({ ride, selected, dm, onSelect, now }) {
   const cfg = STATUS_CFG[ride.status] || STATUS_CFG.waiting;
   return (
     <button
@@ -234,13 +227,10 @@ function RideCard({ ride, selected, dm, onSelect }) {
         </span>
       </div>
 
-      {/* Driver GPS age */}
-      {ride.driverLocationAge != null && (
-        <p className={`mt-1 text-[10px] font-bold ${
-          ride.driverLocationAge < 30 ? 'text-emerald-400' : 'text-amber-400'
-        }`}>
-          📡 Driver location {ride.driverLocationAge}s ago
-        </p>
+      {ride.status !== 'waiting' && (
+        <div className="mt-2">
+          <DriverLocationStatus location={ride.driverLocation} state={driverLocationState(ride.driverLocation, now)} darkMode={dm} />
+        </div>
       )}
     </button>
   );
@@ -254,6 +244,7 @@ export default function LiveRidesTab({ dm }) {
   const [selectedId, setSelectedId] = useState(null);
   const [lastRefresh, setLastRefresh] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
+  const now = useLocationClock(rides.some((ride) => !!ride.driverLocation));
 
   const fetchRides = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -286,7 +277,7 @@ export default function LiveRidesTab({ dm }) {
   };
 
   return (
-    <div className="flex flex-col gap-4 h-full" style={{ height: 'calc(100vh - 160px)' }}>
+    <div className="flex flex-col gap-4 lg:h-full lg:min-h-[400px]">
       {/* Header bar */}
       <div className="flex items-center gap-3 flex-wrap shrink-0">
         <div className="flex items-center gap-2">
@@ -339,16 +330,16 @@ export default function LiveRidesTab({ dm }) {
           <span className={dm ? 'text-gray-400' : 'text-gray-500'}>Loading live rides…</span>
         </div>
       ) : (
-        <div className="flex flex-1 gap-4 min-h-0">
+        <div className="flex flex-1 flex-col gap-4 min-h-0 lg:flex-row">
           {/* Map */}
-          <div className="flex-1 min-w-0 rounded-2xl overflow-hidden" style={{
+          <div className="flex-1 min-w-0 min-h-64 rounded-2xl overflow-hidden" style={{
             border: `1px solid ${dm ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'}`,
             boxShadow: dm ? '0 8px 32px rgba(0,0,0,0.3)' : '0 4px 16px rgba(0,0,0,0.08)',
           }}>
             {rides.length > 0 ? (
-              <LiveMap rides={rides} selectedId={selectedId} onSelect={setSelectedId} dm={dm} />
+              <LiveMap rides={rides} selectedId={selectedId} onSelect={setSelectedId} dm={dm} now={now} />
             ) : (
-              <div className={`h-full flex flex-col items-center justify-center gap-3 ${dm ? 'bg-slate-900/50' : 'bg-gray-50'}`}>
+              <div className={`h-full min-h-64 flex flex-col items-center justify-center gap-3 ${dm ? 'bg-slate-900/50' : 'bg-gray-50'}`}>
                 <Car size={40} className={dm ? 'text-gray-700' : 'text-gray-300'} />
                 <p className={`text-sm font-bold ${dm ? 'text-gray-500' : 'text-gray-400'}`}>No active rides right now</p>
                 <p className={`text-xs font-semibold ${dm ? 'text-gray-600' : 'text-gray-400'}`}>Refreshes every 10 seconds</p>
@@ -357,7 +348,7 @@ export default function LiveRidesTab({ dm }) {
           </div>
 
           {/* Sidebar list */}
-          <div className="w-80 shrink-0 flex flex-col min-h-0 rounded-2xl overflow-hidden" style={{
+          <div className="w-full lg:w-80 shrink-0 flex flex-col min-h-0 rounded-2xl overflow-hidden" style={{
             background: dm ? 'rgba(255,255,255,0.02)' : 'rgba(255,255,255,0.9)',
             border: `1px solid ${dm ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'}`,
             boxShadow: dm ? '0 8px 32px rgba(0,0,0,0.2)' : '0 4px 16px rgba(0,0,0,0.06)',
@@ -369,7 +360,7 @@ export default function LiveRidesTab({ dm }) {
             </div>
 
             {rides.length === 0 ? (
-              <div className="flex-1 flex items-center justify-center">
+              <div className="flex-1 flex items-center justify-center p-4">
                 <p className={`text-sm font-semibold ${dm ? 'text-gray-500' : 'text-gray-400'}`}>No rides to show</p>
               </div>
             ) : (
@@ -381,6 +372,7 @@ export default function LiveRidesTab({ dm }) {
                     selected={selectedId === ride.requestId}
                     dm={dm}
                     onSelect={setSelectedId}
+                    now={now}
                   />
                 ))}
               </div>

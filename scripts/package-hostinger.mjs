@@ -36,9 +36,12 @@ const temporaryArchive = path.join(outputRoot, 'trikesecure-hostinger.tmp.zip');
 try {
   // Only these server files belong in a deployable ZIP. Local credentials,
   // database dumps, node_modules, and user uploads stay on the local machine.
-  for (const name of ['package.json', 'package-lock.json', 'index.js', 'config.js', 'db.js']) {
+  for (const name of ['package.json', 'package-lock.json', 'config.js', 'db.js']) {
     fs.copyFileSync(path.join(serverRoot, name), path.join(staging, name));
   }
+  // Managed launchers can load the entry file with require() instead of running it directly.
+  fs.copyFileSync(path.join(serverRoot, 'index.js'), path.join(staging, 'app.js'));
+  fs.writeFileSync(path.join(staging, 'index.js'), "require('./app').launch();\n");
   for (const name of ['auth', 'data', 'migrations', 'routes', 'services']) {
     fs.cpSync(path.join(serverRoot, name), path.join(staging, name), { recursive: true });
   }

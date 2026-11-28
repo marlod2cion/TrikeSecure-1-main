@@ -1,7 +1,8 @@
 const DEFAULT_URBAN_SPEED_KMH = 18;
 
 export function hasCoords(point) {
-  return Number.isFinite(Number(point?.lat)) && Number.isFinite(Number(point?.lng));
+  return point?.lat != null && point?.lng != null
+    && Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng));
 }
 
 export function distanceKm(from, to) {

@@ -10,16 +10,21 @@ import { useApp } from '../contexts/AppContext';
 import Header from '../components/Header';
 import MapControls from '../components/MapControls';
 import BottomSheet from '../components/BottomSheet';
+import SupportCases from '../components/SupportCases';
+import DriverLocationStatus from '../components/DriverLocationStatus';
 import LocationSearchModal from '../components/commuter/LocationSearchModal';
 import CommuterOnboardingTour from '../components/commuter/CommuterOnboardingTour';
+import BookingTripPreview from '../components/commuter/BookingTripPreview';
 import SOSButton from '../components/SOSButton';
 import { sosStatusLabels } from '../utils/sosStatus';
-import { API_URL, getDriverByQr, logout, bookRide, cancelRide, getActiveRide, getRideStatus, getProfile, updateProfile, updatePassword, searchDriversByBodyNumber, submitComplaint, getRideHistory, getComplaintHistory, getSOSHistory, submitRating, getFareSettings } from '../services/api';
+import { getDriverByQr, logout, bookRide, cancelRide, getActiveRide, getRideStatus, getProfile, updateProfile, updatePassword, searchDriversByBodyNumber, submitComplaint, getRideHistory, getComplaintHistory, getSOSHistory, submitRating, getRideQuote } from '../services/api';
+import { getPickupPosition, PICKUP_ACCURACY_METERS, reverseLocationLabel, tripKey } from '../services/locations';
+import { nasugbuPlaces } from '../data/nasugbuPlaces';
+import { driverLocationState, useLocationClock } from '../utils/driverLocation';
 import {
   googleMapsDirectionsUrl,
   ridePoint,
-  travelSummary,
-  distanceKm
+  travelSummary
 } from '../utils/rideMetrics';
 
 function getUserTourKey(prefix, user) {
@@ -224,23 +229,23 @@ const COMMUTER_RIDE_STEPS = [
   { id: 'in_progress', label: 'In Ride' },
 ];
 
-function getCommuterRideSummary(ride) {
+function getCommuterRideSummary(ride, gpsState) {
   const pickup = ridePoint(ride, 'pickup');
   const dropoff = ridePoint(ride, 'dropoff');
-  const driver = ridePoint(ride, 'driver');
+  const driver = gpsState === 'live' ? ridePoint(ride, 'driver') : null;
 
   if (['accepted', 'arrived'].includes(ride?.status)) {
     return {
       label: 'Driver ETA',
-      hint: driver ? 'Driver to pickup' : 'Waiting for driver GPS',
+      hint: driver ? 'Driver to pickup' : 'GPS estimate unavailable',
       ...travelSummary(driver, pickup),
     };
   }
 
   if (ride?.status === 'in_progress') {
     return {
-      label: 'Dropoff ETA',
-      hint: driver ? 'Current route' : 'Trip route',
+      label: driver ? 'Dropoff ETA' : 'Trip Estimate',
+      hint: driver ? 'Current route' : 'Pickup to dropoff',
       ...travelSummary(driver || pickup, dropoff),
     };
   }
@@ -290,7 +295,8 @@ function RideStatusOverlay({ ride, onClose, darkMode }) {
   const driver = ride?.driver;
   const tricycle = ride?.tricycle;
   const meta = COMMUTER_RIDE_STATUS_META[ride?.status] || COMMUTER_RIDE_STATUS_META.accepted;
-  const summary = getCommuterRideSummary(ride);
+  const gpsState = driverLocationState(ride?.driverLocation, useLocationClock(!!ride?.driverLocation));
+  const summary = getCommuterRideSummary(ride, gpsState);
   const pickup = ridePoint(ride, 'pickup');
   const dropoff = ridePoint(ride, 'dropoff');
   const routeUrl = googleMapsDirectionsUrl(dropoff, pickup);
@@ -315,6 +321,7 @@ function RideStatusOverlay({ ride, onClose, darkMode }) {
 
         <div className="space-y-3">
           <RideTimeline status={ride?.status} />
+          <DriverLocationStatus location={ride?.driverLocation} state={gpsState} darkMode={darkMode} />
 
           <div className={`rounded-2xl px-4 py-3 text-sm font-bold ${toneClass}`}>
             <p className="text-[10px] font-black uppercase tracking-wider opacity-80">{meta.label}</p>
@@ -396,7 +403,8 @@ function RideStatusOverlay({ ride, onClose, darkMode }) {
 function ActiveRideStatusCard({ ride, onOpen }) {
   const { darkMode } = useApp();
   const meta = COMMUTER_RIDE_STATUS_META[ride?.status] || COMMUTER_RIDE_STATUS_META.accepted;
-  const summary = getCommuterRideSummary(ride);
+  const gpsState = driverLocationState(ride?.driverLocation, useLocationClock(!!ride?.driverLocation));
+  const summary = getCommuterRideSummary(ride, gpsState);
   const driver = ride?.driver;
   const tricycle = ride?.tricycle;
   const pickup = ridePoint(ride, 'pickup');
@@ -426,6 +434,7 @@ function ActiveRideStatusCard({ ride, onOpen }) {
       {/* Timeline */}
       <div className="mb-4">
         <RideTimeline status={ride?.status} />
+        <div className="mt-2"><DriverLocationStatus location={ride?.driverLocation} state={gpsState} darkMode={darkMode} /></div>
       </div>
 
       {/* Status message */}
@@ -592,9 +601,11 @@ function DriverScanReviewForm({ scanResult, onClose, onToast }) {
 }
 
 export default function CommuterView({ mapRef }) {
-  const { t, setView, currentUser, setCurrentUser, pinTarget, setPinTarget, userPickup, setUserPickup, destination, setDestination, destinationPin, setDestinationPin, liveLocation, isMapMoving, darkMode, activeCommuterRide, setActiveCommuterRide, resetThemeForLogout } = useApp();
+  const { t, lang, setView, currentUser, setCurrentUser, pinTarget, setPinTarget, userPickup, setUserPickup, destination, setDestination, destinationPin, setDestinationPin, bookingRoute, liveLocation, isMapMoving, darkMode, activeCommuterRide, setActiveCommuterRide, resetThemeForLogout } = useApp();
   const [activeTab, setActiveTab] = useState('ride');
-  const [fareSettings, setFareSettings] = useState(null);
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
+  const [fareQuote, setFareQuote] = useState(null);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsError, setGpsError] = useState('');
   const [searchModal, setSearchModal] = useState(null); // null | 'from' | 'to'
@@ -638,7 +649,8 @@ export default function CommuterView({ mapRef }) {
   }, [toast]);
   const plateSearchTimeoutRef = useRef(null);
   const plateDropdownRef = useRef(null);
-  const [scanStatus, setScanStatus] = useState('idle'); // idle | starting | scanning | error
+  const [scanStatus, setScanStatus] = useState('idle');
+  const [cameraError, setCameraError] = useState('');
   const [scanError, setScanError] = useState('');
   const [scanInput, setScanInput] = useState('');
   const [scanLoading, setScanLoading] = useState(false);
@@ -647,9 +659,11 @@ export default function CommuterView({ mapRef }) {
   const [cameras, setCameras] = useState([]);
   const [selectedCameraId, setSelectedCameraId] = useState(null);
   const [scanRefreshKey, setScanRefreshKey] = useState(0);
-  const prevPinTargetRef = useRef(null);
-  const scannerRef = useRef(null);
-  const scannerLockedRef = useRef(false);
+  const pinConfirmationRef = useRef(null);
+  const gpsRequestRef = useRef(null);
+  const scannerCleanupRef = useRef(Promise.resolve());
+  const scanPendingRef = useRef(false);
+  const scanInputEditedRef = useRef(false);
   const [confirmingPin, setConfirmingPin] = useState(false);
   const [bookingStatus, setBookingStatus] = useState(null); // null | 'searching' | 'active'
   const [activeRideId, setActiveRideId] = useState(null); // request_id of in-progress booking
@@ -665,10 +679,12 @@ export default function CommuterView({ mapRef }) {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [profileForm, setProfileForm] = useState({ fullName: '', sex: '', weight: '', mobileNumber: '', email: '' });
   const [isEditingProfile, setIsEditingProfile] = useState(false);
-  const [passwordForm, setPasswordForm] = useState({ newPassword: '', confirmPassword: '' });
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [emailPassword, setEmailPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
   const [passwordSaving, setPasswordSaving] = useState(false);
+  const emailChanged = profileForm.email.trim().toLowerCase() !== currentUser?.email?.toLowerCase();
 
   // Privacy & Security (client-side persisted settings)
   const [privacySettings, setPrivacySettings] = useState(() => {
@@ -694,31 +710,73 @@ export default function CommuterView({ mapRef }) {
     }
   }, [privacySettings]);
 
-  useEffect(() => {
-    getFareSettings().then(res => {
-      if (res && res.base_fare) {
-        setFareSettings(res);
-      }
-    }).catch(err => console.error('Failed to get fare settings', err));
-  }, []);
-
   function togglePrivacy(key) {
     setPrivacySettings((p) => ({ ...p, [key]: !p[key] }));
   }
 
   // Computed state for booking validation
-  const canBook = userPickup && destination && destinationPin && !activeRide;
-  const needsDestinationPin = Boolean(userPickup && destination && !destinationPin && !activeRide);
+  const pickupLat = userPickup?.lat;
+  const pickupLng = userPickup?.lng;
+  const dropoffLat = destinationPin?.lat;
+  const dropoffLng = destinationPin?.lng;
+  const bookingPreviewKey = !activeRide && !pinTarget && destination
+    && [pickupLat, pickupLng, dropoffLat, dropoffLng].every(Number.isFinite)
+    ? tripKey(pickupLat, pickupLng, dropoffLat, dropoffLng)
+    : null;
+  const currentQuote = fareQuote?.key === bookingPreviewKey && fareQuote.attempt === quoteAttempt ? fareQuote : null;
+  const currentRoute = bookingRoute?.key === bookingPreviewKey ? bookingRoute.route : null;
+  const canBook = currentQuote?.status === 'ready' && !bookingStatus && !gpsLoading;
+  const lowAccuracy = userPickup?.fromGps && userPickup.accuracy > PICKUP_ACCURACY_METERS;
+  const locationActionStyle = 'inline-flex min-h-11 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-bold focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-50 '
+    + (darkMode ? 'border-slate-700 bg-slate-800 text-blue-200' : 'border-slate-200 bg-white text-blue-700');
+  const locationFeedbackStyle = 'mt-2 text-xs font-semibold ' + (darkMode ? 'text-amber-300' : 'text-amber-800');
   const sosRide = activeRide || activeCommuterRide;
   const shouldShowSos = Boolean(sosRide && !['waiting', 'completed', 'cancelled'].includes(sosRide.status));
 
-  let estimatedFare = null;
-  if (canBook && fareSettings) {
-    const dist = distanceKm(userPickup, destinationPin);
-    if (dist != null) {
-      estimatedFare = Number(fareSettings.base_fare) + Math.max(0, dist - Number(fareSettings.base_distance_km)) * Number(fareSettings.per_km_rate);
-    }
-  }
+  useEffect(() => {
+    if (!bookingPreviewKey) return;
+    const controller = new AbortController();
+    let expiryTimer;
+    const base = { key: bookingPreviewKey, attempt: quoteAttempt };
+    const networkTimeout = setTimeout(() => {
+      controller.abort();
+      setFareQuote({ ...base, status: 'unavailable' });
+    }, 6000);
+    getRideQuote({ pickupLat, pickupLng, dropoffLat, dropoffLng }, controller.signal).then(({ data, status }) => {
+      if (controller.signal.aborted) return;
+      const expiry = Date.parse(data?.expiresAt);
+      if (!data?.quoteToken || !Number.isFinite(data.fareAmount) || !Number.isFinite(expiry)) {
+        let messageKey = 'commuter-quote-unavailable';
+        if (status === 401) messageKey = 'commuter-quote-sign-in';
+        if (data?.code === 'ORIGIN_NOT_ALLOWED' || data?.message === 'Origin is not allowed.') {
+          messageKey = 'commuter-quote-site-address';
+        }
+        if (data?.code === 'FARE_SETTINGS_UNAVAILABLE' || data?.message === 'Fare settings are unavailable.') {
+          messageKey = 'commuter-quote-fare-settings';
+        }
+        setFareQuote({ ...base, status: 'unavailable', messageKey });
+        return;
+      }
+      if (expiry <= Date.now()) {
+        setFareQuote({ ...base, status: 'expired' });
+        return;
+      }
+      const quote = { ...base, ...data, status: 'ready' };
+      setFareQuote(quote);
+      expiryTimer = setTimeout(() => {
+        setFareQuote((current) => current === quote ? { ...base, status: 'expired' } : current);
+      }, expiry - Date.now());
+    }).catch(() => {
+      if (!controller.signal.aborted) setFareQuote({ ...base, status: 'unavailable' });
+    }).finally(() => {
+      clearTimeout(networkTimeout);
+    });
+    return () => {
+      controller.abort();
+      clearTimeout(networkTimeout);
+      clearTimeout(expiryTimer);
+    };
+  }, [bookingPreviewKey, quoteAttempt, pickupLat, pickupLng, dropoffLat, dropoffLng]);
 
   // Debounced plate number search
   useEffect(() => {
@@ -726,7 +784,7 @@ export default function CommuterView({ mapRef }) {
       clearTimeout(plateSearchTimeoutRef.current);
     }
 
-    if (!plateSearchQuery.trim()) {
+    if (plateSearchQuery.trim().length < 2) {
       setPlateSearchResults([]);
       setPlateSearchLoading(false);
       return;
@@ -790,9 +848,11 @@ export default function CommuterView({ mapRef }) {
 
       setReportSubmitting(false);
 
-      if (result?.message) {
-        setToast({ type: 'success', message: result.message });
+      if (!result?.complaintId) {
+        setToast({ type: 'error', message: result?.message || 'Could not submit the report.' });
+        return;
       }
+      setToast({ type: 'success', message: result.message });
 
       setTimeout(() => {
         setReportType('');
@@ -809,12 +869,7 @@ export default function CommuterView({ mapRef }) {
   }
 
   async function handleBookRide() {
-    if (!canBook) {
-      if (needsDestinationPin) {
-        setBookingError('Please pin or search the exact dropoff so your driver can navigate there.');
-      }
-      return;
-    }
+    if (!canBook) return;
     setBookingStatus('searching');
     setBookingError('');
     try {
@@ -824,7 +879,8 @@ export default function CommuterView({ mapRef }) {
         userPickup.lat ?? null,
         userPickup.lng ?? null,
         destinationPin?.lat ?? null,
-        destinationPin?.lng ?? null
+        destinationPin?.lng ?? null,
+        currentQuote.quoteToken
       );
       const ride = result?.ride || null;
       const requestId = result?.requestId || ride?.requestId;
@@ -835,7 +891,11 @@ export default function CommuterView({ mapRef }) {
       }
 
       setBookingStatus(null);
-      setBookingError(result?.message || 'Could not create ride request.');
+      if (result?.code === 'FARE_QUOTE_INVALID') {
+        setFareQuote({ key: bookingPreviewKey, attempt: quoteAttempt, status: 'expired' });
+      } else {
+        setBookingError(result?.message || 'Could not create ride request.');
+      }
     } catch {
       setBookingStatus(null);
       setBookingError('Network error. Please try booking again.');
@@ -975,96 +1035,81 @@ export default function CommuterView({ mapRef }) {
     };
   }, [activeRideId, applyRideState]);
 
-  // Re-expand bottom sheet when pin mode ends
-  useEffect(() => {
-    if (prevPinTargetRef.current && !pinTarget) {
-      const sheet = document.getElementById('commuter-sheet');
-      if (sheet) {
-        sheet.style.transition = 'transform 0.3s cubic-bezier(0.16,1,0.3,1)';
-        sheet.style.transform = 'translateY(0px)';
-      }
-    }
-    prevPinTargetRef.current = pinTarget;
-  }, [pinTarget]);
-
-  async function reverseGeocode(lat, lng) {
-    try {
-      const query = new URLSearchParams({ lat, lon: lng, lang: 'en' });
-      const res = await fetch(API_URL + '/geocode/reverse?' + query);
-      const data = await res.json();
-      const props = data.features?.[0]?.properties;
-      return props?.formatted
-        ? props.formatted.split(',').slice(0, 3).join(',').trim()
-        : `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-    } catch {
-      return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-    }
-  }
+  useEffect(() => () => {
+    pinConfirmationRef.current?.abort();
+    gpsRequestRef.current?.abort();
+  }, []);
 
   async function useCurrentLocation() {
-    setGpsError('');
-
-    // Fast path: the map's watchPosition already has a fresh fix — use it instantly
-    if (liveLocation) {
-      setGpsLoading(true);
-      const { lat, lng, accuracy } = liveLocation;
-      const label = await reverseGeocode(lat, lng);
-      setUserPickup({ lat, lng, label, fromGps: true, accuracy });
-      setGpsLoading(false);
-      return;
-    }
-
-    // Slow path: watchPosition hasn't fired yet (first load) — fall back to one-shot
-    if (!navigator.geolocation) {
-      setGpsError(t('commuter-gps-error'));
-      return;
-    }
+    gpsRequestRef.current?.abort();
+    const controller = new AbortController();
+    gpsRequestRef.current = controller;
     setGpsLoading(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const { latitude: lat, longitude: lng, accuracy } = pos.coords;
-        const label = await reverseGeocode(lat, lng);
-        setUserPickup({ lat, lng, label, fromGps: true, accuracy });
+    setGpsError('');
+    try {
+      const { lat, lng, accuracy } = await getPickupPosition(liveLocation, controller.signal);
+      const label = await reverseLocationLabel(lat, lng, { lang, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setUserPickup({ lat, lng, label, fromGps: true, accuracy });
+      mapRef.current?.setView([lat, lng], Math.max(mapRef.current.getZoom(), 15));
+    } catch (error) {
+      if (!controller.signal.aborted) setGpsError(error?.code === 1 ? 'commuter-gps-denied' : 'commuter-gps-unavailable');
+    } finally {
+      if (gpsRequestRef.current === controller) {
+        gpsRequestRef.current = null;
         setGpsLoading(false);
-      },
-      () => {
-        setGpsError(t('commuter-gps-error'));
-        setGpsLoading(false);
-      },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
-    );
+      }
+    }
   }
 
-  function activatePinOnMap() {
-    setPinTarget('to');
-    // Collapse bottom sheet fully so maximum map is visible
-    const sheet = document.getElementById('commuter-sheet');
-    if (sheet) {
-      sheet.style.transition = 'transform 0.3s cubic-bezier(0.16,1,0.3,1)';
-      const viewH = window.innerHeight;
-      sheet.style.transform = `translateY(${viewH - 120}px)`;
+  function cancelPickupGps() {
+    gpsRequestRef.current?.abort();
+    gpsRequestRef.current = null;
+    setGpsLoading(false);
+  }
+
+  function openLocationSearch(target) {
+    if (target === 'from') cancelPickupGps();
+    setSearchModal(target);
+  }
+
+  function activatePinOnMap(target) {
+    if (target === 'from') cancelPickupGps();
+    const current = target === 'from' ? userPickup : destinationPin;
+    if (current && mapRef.current) {
+      mapRef.current.setView([current.lat, current.lng], Math.max(mapRef.current.getZoom(), 16));
     }
+    setPinTarget(target);
+    setPanelCollapsed(false);
+  }
+
+  function cancelMapPin() {
+    pinConfirmationRef.current?.abort();
+    pinConfirmationRef.current = null;
+    setConfirmingPin(false);
+    setPinTarget(null);
   }
 
   async function confirmCenterPin() {
-    if (!mapRef.current) return;
-    const center = mapRef.current.getCenter();
-    const { lat, lng } = center;
+    if (!mapRef.current || !pinTarget || pinConfirmationRef.current) return;
+    const { lat, lng } = mapRef.current.getCenter().wrap();
+    const controller = new AbortController();
+    pinConfirmationRef.current = controller;
     setConfirmingPin(true);
-    const label = await reverseGeocode(lat, lng);
-    setDestination(label);
-    setDestinationPin({ lat, lng, label });
-    setPinTarget(null);
-    setConfirmingPin(false);
-    // Re-expand bottom sheet
-    const sheet = document.getElementById('commuter-sheet');
-    if (sheet) {
-      sheet.style.transition = 'transform 0.3s cubic-bezier(0.16,1,0.3,1)';
-      sheet.style.transform = 'translateY(0px)';
+    const label = await reverseLocationLabel(lat, lng, { lang, signal: controller.signal });
+    if (controller.signal.aborted) return;
+    if (pinTarget === 'from') {
+      setUserPickup({ lat, lng, label });
+      setGpsError('');
+    } else {
+      setDestination(label);
+      setDestinationPin({ lat, lng, label });
     }
+    cancelMapPin();
   }
 
   function clearPickup() {
+    cancelPickupGps();
     setUserPickup(null);
     setGpsError('');
   }
@@ -1079,14 +1124,16 @@ export default function CommuterView({ mapRef }) {
     }
   }
 
+  function selectDestinationLandmark(place) {
+    const label = [place.name, place.detail].join(', ');
+    setDestination(label);
+    setDestinationPin({ lat: place.lat, lng: place.lng, label });
+  }
+
   function switchTab(tab) {
     setActiveTab(tab);
+    setPanelCollapsed(false);
     if (tab === 'account') setAccountView('main');
-    const sheet = document.getElementById('commuter-sheet');
-    if (sheet) {
-      sheet.style.transition = 'transform 0.3s cubic-bezier(0.16,1,0.3,1)';
-      sheet.style.transform = 'translateY(0px)';
-    }
   }
 
   const handleTourStepChange = useCallback((step) => {
@@ -1096,130 +1143,145 @@ export default function CommuterView({ mapRef }) {
     if (step?.accountView) {
       setAccountView(step.accountView);
     }
-    const sheet = document.getElementById('commuter-sheet');
-    if (sheet) {
-      sheet.style.transition = 'transform 0.3s cubic-bezier(0.16,1,0.3,1)';
-      sheet.style.transform = 'translateY(0px)';
-    }
+    setPanelCollapsed(false);
   }, []);
 
-  async function stopScanner() {
-    if (!scannerRef.current) return;
-    const scanner = scannerRef.current;
-    scannerRef.current = null;
-    scannerLockedRef.current = false;
-    try {
-      await scanner.stop();
-    } catch {
-      // ignore stop errors when scanner did not fully initialize
-    }
-    try {
-      await scanner.clear();
-    } catch {
-      // ignore clear errors
-    }
-  }
-
   function refreshScannerCamera() {
-    setScanError('');
+    setCameraError('');
     setScanStatus('starting');
     setScanRefreshKey((key) => key + 1);
   }
 
-  async function fetchScanResult(rawValue) {
+  const fetchScanResult = useCallback(async (rawValue) => {
     const code = (rawValue || '').trim();
-    if (!code) return;
+    if (!code || scanPendingRef.current) return;
 
+    scanPendingRef.current = true;
     setScanLoading(true);
     setScanError('');
-    const data = await getDriverByQr(code);
-    setScanLoading(false);
+    try {
+      const data = await getDriverByQr(code);
+      if (data?.tricycleId) {
+        setScanResult(data);
+        if (!scanInputEditedRef.current) setScanInput(code);
+        return;
+      }
+      setScanResult(null);
+      setScanError(data?.message || 'Unable to find this QR code.');
+    } catch {
+      setScanResult(null);
+      setScanError('Unable to check this code. Check your connection and try again.');
+    } finally {
+      scanPendingRef.current = false;
+      setScanLoading(false);
+    }
+  }, []);
 
-    if (data?.tricycleId) {
-      setScanResult(data);
-      setScanInput(code);
+  useEffect(() => {
+    if (activeTab !== 'scan') {
+      setScanStatus('idle');
       return;
     }
 
-    setScanResult(null);
-    setScanError(data?.message || 'Unable to find this QR code.');
-  }
-
-  // Enumerate cameras when scan tab opens
-  useEffect(() => {
-    if (activeTab !== 'scan') return;
-    import('html5-qrcode').then(({ Html5Qrcode }) => {
-      Html5Qrcode.getCameras().then(devices => {
-        if (!devices?.length) return;
-        setCameras(devices);
-        setSelectedCameraId(prev => {
-          if (prev) return prev;
-          const back = devices.find(d => /back|rear|environment/i.test(d.label));
-          return (back || devices[devices.length - 1]).id;
-        });
-      }).catch(() => {});
-    });
-  }, [activeTab, scanRefreshKey]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function startScanner() {
-      if (activeTab !== 'scan') {
-        await stopScanner();
-        setScanStatus('idle');
-        return;
-      }
-
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setScanStatus('error');
-        setScanError('Camera is not supported on this browser/device.');
-        return;
-      }
-
-      setScanStatus('starting');
-      setScanError('');
-
-      try {
-        const { Html5Qrcode } = await import('html5-qrcode');
-        if (cancelled) return;
-
-        const scanner = new Html5Qrcode('commuter-qr-reader');
-        scannerRef.current = scanner;
-
-        await scanner.start(
-          selectedCameraId || { facingMode: 'environment' },
-          { fps: 10, qrbox: { width: 220, height: 220 } },
-          async (decodedText) => {
-            if (scannerLockedRef.current) return;
-            scannerLockedRef.current = true;
-            await fetchScanResult(decodedText);
-            setTimeout(() => {
-              scannerLockedRef.current = false;
-            }, 1500);
-          },
-          () => {}
-        );
-
-        if (cancelled) {
-          await stopScanner();
-          return;
-        }
-        setScanStatus('scanning');
-      } catch {
-        await stopScanner();
-        setScanStatus('error');
-        setScanError('Unable to start camera scanner. Please allow camera access.');
-      }
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices?.getUserMedia) {
+      setScanStatus('error');
+      setCameraError(window.isSecureContext
+        ? 'Camera is not supported on this browser/device.'
+        : 'Open the HTTPS version of this site to use the camera.');
+      return;
     }
 
-    startScanner();
+    setScanStatus('starting');
+    setCameraError('');
+    let cancelled = false;
+    let scanner;
+    let started = false;
+    let locked = false;
+    let unlockTimer;
+    const cameraTimer = setTimeout(() => {
+      setScanStatus('waiting');
+      setCameraError('Check the camera permission prompt in your browser. You can also search by body number below.');
+    }, 6000);
+
+    async function startScanner() {
+      if (cancelled) return;
+      const { Html5Qrcode } = await import('html5-qrcode');
+      if (cancelled) return;
+
+      scanner = new Html5Qrcode('commuter-qr-reader');
+      await scanner.start(
+        selectedCameraId || { facingMode: 'environment' },
+        { fps: 10, qrbox: { width: 220, height: 220 } },
+        async (decodedText) => {
+          if (cancelled || locked || scanPendingRef.current) return;
+          locked = true;
+          await fetchScanResult(decodedText);
+          if (!cancelled) unlockTimer = setTimeout(() => { locked = false; }, 1500);
+        },
+        () => {}
+      );
+      started = true;
+      if (cancelled) return;
+      setCameraError('');
+      setScanStatus('scanning');
+
+      // The running stream has camera permission. Listing devices needs no second stream.
+      mediaDevices.enumerateDevices?.().then((devices) => {
+        if (!cancelled) setCameras(devices.filter((device) => device.kind === 'videoinput' && device.deviceId));
+      }).catch(() => {});
+    }
+
+    async function stopScanner() {
+      clearTimeout(unlockTimer);
+      if (!scanner) return;
+      try {
+        if (started) {
+          const video = document.querySelector('#commuter-qr-reader video');
+          if (video && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
+            // Give the scanner's pending playback request time to finish before removing its video.
+            let playbackTimeout;
+            await Promise.race([
+              video.play().catch(() => {}),
+              new Promise((resolve) => { playbackTimeout = setTimeout(resolve, 1000); }),
+            ]);
+            clearTimeout(playbackTimeout);
+          }
+          await scanner.stop();
+        }
+      } catch {
+        // The browser may already have closed the stream.
+      }
+      try {
+        scanner.clear();
+      } catch {
+        // The view may already be gone.
+      }
+      scanner = null;
+    }
+
+    const startup = scannerCleanupRef.current.then(startScanner).catch(async (error) => {
+      await stopScanner();
+      if (cancelled) return;
+      setScanStatus('error');
+      const reason = String(error);
+      if (/NotAllowedError|PermissionDeniedError|SecurityError/i.test(reason)) {
+        setCameraError('Camera access is blocked. Allow camera access in your browser, then refresh the camera.');
+      } else if (/NotFoundError|DevicesNotFoundError|OverconstrainedError/i.test(reason)) {
+        setCameraError('No usable camera was found. Connect a camera or search by body number below.');
+      } else if (/NotReadableError|TrackStartError/i.test(reason)) {
+        setCameraError('The camera is unavailable. Close other apps using it and try again.');
+      } else {
+        setCameraError('Unable to start the camera. Refresh it or search by body number below.');
+      }
+    }).finally(() => clearTimeout(cameraTimer));
 
     return () => {
       cancelled = true;
-      stopScanner();
+      clearTimeout(cameraTimer);
+      scannerCleanupRef.current = startup.then(stopScanner);
     };
-  }, [activeTab, selectedCameraId, scanRefreshKey]);
+  }, [activeTab, selectedCameraId, scanRefreshKey, fetchScanResult]);
 
   async function doLogout() {
     await logout();
@@ -1227,8 +1289,6 @@ export default function CommuterView({ mapRef }) {
     setActiveCommuterRide(null);
     setCurrentUser(null);
     setView('login');
-    const sheet = document.getElementById('commuter-sheet');
-    if (sheet) sheet.style.transform = 'translateY(0px)';
   }
 
   // Account sub-view handlers
@@ -1267,6 +1327,7 @@ export default function CommuterView({ mapRef }) {
   }
 
   async function loadProfileData() {
+    setEmailPassword('');
     try {
       const data = await getProfile();
       if (data?.user) {
@@ -1290,12 +1351,15 @@ export default function CommuterView({ mapRef }) {
     }
     setProfileSaving(true);
     try {
-      const result = await updateProfile(profileForm);
-      if (result?.message) {
+      const result = await updateProfile({ ...profileForm, currentPassword: emailChanged ? emailPassword : undefined });
+      if (result?.profile) {
         setToast({ type: 'success', message: result.message });
-        // Update currentUser context
-        setCurrentUser(prev => ({ ...prev, fullName: profileForm.fullName, email: profileForm.email }));
+        setCurrentUser(prev => ({ ...prev, ...result.profile }));
+        setProfileForm(prev => ({ ...prev, ...result.profile }));
+        setEmailPassword('');
         setIsEditingProfile(false);
+      } else {
+        setToast({ type: 'error', message: result?.message || 'Failed to update profile.' });
       }
     } catch (err) {
       setToast({ type: 'error', message: err?.message || 'Failed to update profile.' });
@@ -1304,20 +1368,19 @@ export default function CommuterView({ mapRef }) {
   }
 
   async function handleChangePassword() {
-    if (!passwordForm.newPassword || passwordForm.newPassword.length < 6) {
-      setToast({ type: 'error', message: 'Password must be at least 6 characters.' });
-      return;
-    }
     if (passwordForm.newPassword !== passwordForm.confirmPassword) {
       setToast({ type: 'error', message: 'Passwords do not match.' });
       return;
     }
     setPasswordSaving(true);
     try {
-      const result = await updatePassword({ newPassword: passwordForm.newPassword });
-      if (result?.message) {
+      const { currentPassword, newPassword } = passwordForm;
+      const result = await updatePassword({ currentPassword, newPassword });
+      if (result?.success) {
         setToast({ type: 'success', message: result.message });
-        setPasswordForm({ newPassword: '', confirmPassword: '' });
+        setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      } else {
+        setToast({ type: 'error', message: result?.message || 'Failed to update password.' });
       }
     } catch (err) {
       setToast({ type: 'error', message: err?.message || 'Failed to update password.' });
@@ -1402,10 +1465,6 @@ export default function CommuterView({ mapRef }) {
                     <p className={`mt-1 text-base font-black ${darkMode ? 'text-gray-100' : 'text-gray-900'}`}>{selectedTricycle.makeModel || '--'}</p>
                   </div>
                 </div>
-                <div className={`rounded-2xl px-4 py-3 ${darkMode ? 'bg-slate-800' : 'bg-gray-50'}`}>
-                  <p className="text-[10px] font-black uppercase tracking-wider text-gray-400">Contact Number</p>
-                  <p className={`mt-1 text-base font-black ${darkMode ? 'text-gray-100' : 'text-gray-900'}`}>{selectedTricycle.contactNumber || '--'}</p>
-                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div className={`rounded-2xl px-4 py-3 ${darkMode ? 'bg-slate-800' : 'bg-gray-50'}`}>
                     <p className="text-[10px] font-black uppercase tracking-wider text-gray-400">Color</p>
@@ -1415,10 +1474,6 @@ export default function CommuterView({ mapRef }) {
                     <p className="text-[10px] font-black uppercase tracking-wider text-gray-400">TODA</p>
                     <p className={`mt-1 text-base font-black ${darkMode ? 'text-gray-100' : 'text-gray-900'}`}>{selectedTricycle.todaName || '--'}</p>
                   </div>
-                </div>
-                <div className={`rounded-2xl px-4 py-3 ${darkMode ? 'bg-slate-800' : 'bg-gray-50'}`}>
-                  <p className="text-[10px] font-black uppercase tracking-wider text-gray-400">License Number</p>
-                  <p className={`mt-1 text-base font-black ${darkMode ? 'text-gray-100' : 'text-gray-900'}`}>{selectedTricycle.licenseNumber || '--'}</p>
                 </div>
                 <div className={`rounded-2xl px-4 py-3 ${darkMode ? 'bg-slate-800' : 'bg-gray-50'}`}>
                   <p className="text-[10px] font-black uppercase tracking-wider text-gray-400">LGU Reference No.</p>
@@ -1510,13 +1565,18 @@ export default function CommuterView({ mapRef }) {
           mode={searchModal}
           onClose={() => setSearchModal(null)}
           onSelect={handleModalSelect}
+          onChooseMap={() => {
+            activatePinOnMap(searchModal);
+            setSearchModal(null);
+          }}
           mapRef={mapRef}
+          lang={lang}
+          darkMode={darkMode}
           t={t}
         />
       )}
 
-      {/* ── Center-pin overlay when pinTarget === 'to' ─────── */}
-      {pinTarget === 'to' && (
+      {pinTarget && (
         <>
           <div className="v-center-pin-wrap">
             <div className={`v-center-pin-bounce-wrap ${isMapMoving ? 'is-moving' : ''}`}>
@@ -1532,15 +1592,15 @@ export default function CommuterView({ mapRef }) {
           </div>
 
           <div className="v-pin-confirm-banner">
-            <MapPin size={18} className="text-red-500 shrink-0" />
+            <MapPin size={18} className={pinTarget === 'from' ? 'text-blue-500 shrink-0' : 'text-red-500 shrink-0'} />
             <span className="v-pin-banner-text">
-              Set destination here
+              {t(pinTarget === 'from' ? 'commuter-search-set-pickup-pin' : 'commuter-search-set-destination-pin')}
             </span>
             <button
-              onClick={() => { setPinTarget(null); }}
+              onClick={cancelMapPin}
               className="v-pin-btn-cancel"
             >
-              Cancel
+              {t('commuter-search-cancel-pin')}
             </button>
             <button
               onClick={confirmCenterPin}
@@ -1550,29 +1610,16 @@ export default function CommuterView({ mapRef }) {
               {confirmingPin ? (
                 <>
                   <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  <span>Getting location…</span>
+                  <span>{t('commuter-getting-location')}</span>
                 </>
-              ) : '✓ Confirm'}
+              ) : t('commuter-search-confirm-pin')}
             </button>
           </div>
         </>
       )}
 
-      {/* Floating hint banner for 'from' pin mode only */}
-      {pinTarget === 'from' && (
-        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-50 bg-gray-900 text-white px-5 py-3 rounded-full flex items-center gap-2.5 shadow-xl text-sm font-bold whitespace-nowrap">
-          <MapPin size={15} className="text-blue-400" />
-          {t('commuter-pin-map-hint')}
-          <button
-            onClick={() => setPinTarget(null)}
-            className="ml-1 text-gray-400 hover:text-white"
-          >
-            <X size={15} />
-          </button>
-        </div>
-      )}
-
-      <BottomSheet id="commuter">
+      <BottomSheet id="commuter" collapsed={panelCollapsed} setCollapsed={setPanelCollapsed} hidden={!!pinTarget}
+        labels={{ collapse: t('map-panel-collapse'), expand: t('map-panel-expand') }}>
         {/* ── Ride Tab ─────────────────────────────────────── */}
         <div className={`tab-content pb-4${activeTab === 'ride' ? ' active' : ''}${activeTab === 'ride' && activeRide && activeRide.status !== 'waiting' ? ' tab-content--fill' : ''}`}>
           <h2 className={`v-anim v-anim--1 text-3xl font-black mb-6 tracking-tight ${darkMode ? 'text-gray-100' : 'text-gray-900'}`}>{t('commuter-where')}</h2>
@@ -1584,125 +1631,104 @@ export default function CommuterView({ mapRef }) {
           {/* Hide the entire booking form when there is an active ride */}
           {!activeRide && (
             <>
-          <div className="v-anim v-anim--2 v-route-panel mb-4 overflow-hidden" data-tour="ride-route">
-            <div className="v-route-line" />
-
-            {/* FROM row */}
-            <div className="relative z-10 flex items-center gap-4 mb-4">
-              <div className="w-8 h-8 rounded-full bg-blue-50 flex items-center justify-center border-[3px] border-white shadow-sm shrink-0">
-                <div className="w-2.5 h-2.5 bg-blue-600 rounded-full" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-[10px] font-black text-gray-400 uppercase tracking-wider mb-0.5">{t('commuter-from')}</p>
-                <div className="flex items-center gap-2 px-3 py-2 rounded-lg transition-all">
-                  <button
-                    onClick={() => setSearchModal('from')}
-                    disabled={bookingStatus === 'searching'}
-                    data-tour="pickup-field"
-                    className={`flex-1 text-left font-bold text-sm truncate min-w-0 v-location-text ${userPickup ? 'has-value' : 'placeholder'} ${bookingStatus === 'searching' ? `opacity-40 cursor-not-allowed ${darkMode ? 'text-gray-400' : 'text-gray-600'}` : ''}`}
-                  >
-                    {userPickup ? userPickup.label : t('commuter-set-pickup')}
+          <div className="v-anim v-anim--2 v-route-panel mb-4 space-y-4" data-tour="ride-route">
+            <div>
+              <p className={darkMode ? 'mb-1 text-xs font-bold text-blue-300' : 'mb-1 text-xs font-bold text-blue-700'}>{t('commuter-from')}</p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openLocationSearch('from')}
+                  disabled={!!pinTarget}
+                  data-tour="pickup-field"
+                  aria-label={userPickup ? t('commuter-edit-pickup').replace('{place}', userPickup.label) : undefined}
+                  className={'flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-sm font-bold focus-visible:outline-2 focus-visible:outline-blue-500 ' + (darkMode ? 'text-slate-100' : 'text-slate-900')}
+                >
+                  <span className="break-words min-w-0">{userPickup?.label || t('commuter-search-pickup')}</span>
+                  {userPickup && <Pencil size={16} className="shrink-0" aria-hidden="true" />}
+                </button>
+                {userPickup && (
+                  <button type="button" onClick={clearPickup} disabled={!!pinTarget} aria-label={t('commuter-clear-pickup')} className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-slate-500 focus-visible:outline-2 focus-visible:outline-blue-500">
+                    <X size={17} />
                   </button>
-                  {userPickup && (
-                    <button onClick={clearPickup} disabled={bookingStatus === 'searching'} className={`text-gray-400 hover:text-red-500 shrink-0 ${bookingStatus === 'searching' ? 'opacity-50 cursor-not-allowed' : ''}`}>
-                      <X size={14} />
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
-              
-              {/* Inline GPS Location Button */}
-              <button
-                onClick={useCurrentLocation}
-                disabled={gpsLoading || bookingStatus === 'searching'}
-                title={t('commuter-use-gps')}
-                className={`shrink-0 w-11 h-11 flex items-center justify-center rounded-xl border transition-all ${
-                  gpsLoading 
-                    ? 'bg-blue-50 border-blue-100 text-blue-400' 
-                    : 'bg-white border-gray-200 text-blue-600 hover:bg-blue-50 hover:border-blue-200 active:scale-95 shadow-sm'
-                }`}
-              >
-                <LocateFixed size={18} className={gpsLoading ? 'animate-spin' : ''} />
+              <div className="mt-1 flex flex-wrap gap-2">
+                <button type="button" onClick={useCurrentLocation} disabled={gpsLoading || !!pinTarget} className={locationActionStyle}>
+                  <LocateFixed size={17} className={gpsLoading ? 'animate-spin' : ''} />
+                  {t(gpsLoading ? 'commuter-getting-location' : 'commuter-use-gps')}
+                </button>
+                <button type="button" onClick={() => activatePinOnMap('from')} disabled={!!pinTarget} className={locationActionStyle}>
+                  <MapPin size={17} />
+                  {t(userPickup ? 'commuter-adjust-pickup' : 'commuter-search-choose-map')}
+                </button>
+              </div>
+              {gpsError && <p role="status" className={locationFeedbackStyle}>{t(gpsError)}</p>}
+              {!gpsError && lowAccuracy && (
+                <p role="status" className={locationFeedbackStyle}>
+                  {t('commuter-gps-low-accuracy').replace('{accuracy}', Math.ceil(userPickup.accuracy))}
+                </p>
+              )}
+            </div>
+
+            <div className={'border-t pt-3 ' + (darkMode ? 'border-slate-700' : 'border-slate-200')}>
+              <p className={darkMode ? 'mb-1 text-xs font-bold text-red-300' : 'mb-1 text-xs font-bold text-red-700'}>{t('commuter-going-to')}</p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openLocationSearch('to')}
+                  disabled={!!pinTarget}
+                  data-tour="destination-field"
+                  aria-label={destination ? t('commuter-edit-destination').replace('{place}', destination) : undefined}
+                  className={'flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-sm font-bold focus-visible:outline-2 focus-visible:outline-blue-500 ' + (darkMode ? 'text-slate-100' : 'text-slate-900')}
+                >
+                  <span className="break-words min-w-0">{destination || t('commuter-search-destination')}</span>
+                  {destination && <Pencil size={16} className="shrink-0" aria-hidden="true" />}
+                </button>
+                {destination && (
+                  <button type="button" onClick={() => { setDestination(''); setDestinationPin(null); }} disabled={!!pinTarget}
+                    aria-label={t('commuter-clear-destination')} className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-slate-500 focus-visible:outline-2 focus-visible:outline-blue-500">
+                    <X size={17} />
+                  </button>
+                )}
+              </div>
+              <button type="button" onClick={() => activatePinOnMap('to')} disabled={!!pinTarget} data-tour="destination-pin" className={locationActionStyle}>
+                <MapPin size={17} />
+                {t(destinationPin ? 'commuter-adjust-destination' : 'commuter-search-choose-map')}
               </button>
             </div>
-
-            <div className="h-px bg-gray-200/60 w-full ml-11 mb-4" />
-
-            {/* TO row */}
-            <div className="relative z-10 flex items-center gap-4">
-              <div className="w-8 h-8 rounded-full bg-red-50 flex items-center justify-center border-[3px] border-white shadow-sm shrink-0">
-                <div className="w-2.5 h-2.5 bg-red-600 rounded-full" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-[10px] font-black text-gray-400 uppercase tracking-wider mb-1">{t('commuter-going-to')}</p>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => setSearchModal('to')}
-                    disabled={bookingStatus === 'searching'}
-                    data-tour="destination-field"
-                    className={`flex-1 text-left font-bold text-sm px-3 py-2 transition-all focus:outline-none truncate min-w-0 v-location-text ${destination ? 'has-value' : 'placeholder'} ${bookingStatus === 'searching' ? `opacity-40 cursor-not-allowed ${darkMode ? 'text-gray-400' : 'text-gray-600'}` : ''}`}
-                  >
-                    {destination || t('commuter-destination-placeholder')}
-                  </button>
-                  {destination && (
-                    <button
-                      onClick={() => { setDestination(''); setDestinationPin(null); }}
-                      disabled={bookingStatus === 'searching'}
-                      className={`text-gray-400 hover:text-red-500 shrink-0 ${bookingStatus === 'searching' ? 'opacity-50 cursor-not-allowed' : ''}`}
-                    >
-                      <X size={14} />
-                    </button>
-                  )}
-                  <button
-                    onClick={activatePinOnMap}
-                    disabled={!!pinTarget || bookingStatus === 'searching'}
-                    title="Pin destination on map"
-                    data-tour="destination-pin"
-                    className="shrink-0 w-11 h-11 flex items-center justify-center bg-red-50 border border-red-100 text-red-600 rounded-xl btn-press disabled:opacity-40"
-                  >
-                    <MapPin size={17} />
-                  </button>
-                </div>
-              </div>
-            </div>
           </div>
-
-          {/* GPS error (if inline location fetch fails) */}
-          {gpsError && (
-            <p className="text-xs font-bold text-red-500 mb-4 px-1">⚠ {gpsError}</p>
-          )}
 
           {bookingError && !bookingStatus && (
-            <p className="text-xs font-bold text-red-500 mb-4 px-1">{bookingError}</p>
+            <p role="alert" className="mb-4 px-1 text-xs font-bold text-red-500">{bookingError}</p>
           )}
 
-          {needsDestinationPin && !bookingError && (
-            <p className="text-xs font-bold text-amber-600 mb-4 px-1">
-              Pin or search the exact dropoff so your driver can see the route.
-            </p>
+          {bookingPreviewKey && (
+            <BookingTripPreview
+              route={currentRoute}
+              quote={currentQuote}
+              retryQuote={() => setQuoteAttempt((attempt) => attempt + 1)}
+              darkMode={darkMode}
+              t={t}
+            />
           )}
 
-          {canBook && estimatedFare !== null && (
-            <div className="mb-4 flex items-center justify-between rounded-xl bg-gray-50 p-4 border border-gray-100">
-              <span className="text-sm font-bold text-gray-500">Estimated Fare:</span>
-              <span className="text-xl font-black text-gray-900">₱{estimatedFare.toFixed(2)}</span>
+          {!destination && (
+            <div className="v-anim v-anim--4 mb-5 flex flex-wrap gap-2">
+              {nasugbuPlaces.slice(0, 3).map((place) => (
+                <button
+                  type="button"
+                  key={place.id}
+                  onClick={() => selectDestinationLandmark(place)}
+                  disabled={!!pinTarget}
+                  className="v-chip"
+                >
+                  {place.name}
+                </button>
+              ))}
             </div>
           )}
 
-          {/* Quick destination chips */}
-          <div className="v-anim v-anim--4 flex gap-3 mb-8 overflow-x-auto pb-2 hide-scrollbar">
-            {[['📍', 'BSU ARASOF'], ['🛒', 'Savemore'], ['⛪', 'Simbahan']].map(([emoji, place]) => (
-              <button
-                key={place}
-                onClick={() => { setDestination(place); setDestinationPin(null); }}
-                className="v-chip"
-              >
-                <span>{emoji}</span> {place}
-              </button>
-            ))}
-          </div>
-
-          <button disabled={!canBook} onClick={handleBookRide} data-tour="book-button" className="v-anim v-anim--5 v-btn-primary">
+          <button type="button" disabled={!canBook} onClick={handleBookRide} data-tour="book-button" className="v-anim v-anim--5 v-btn-primary">
             {t('commuter-book-btn')}
           </button>
             </>
@@ -1723,7 +1749,7 @@ export default function CommuterView({ mapRef }) {
               <button
                 type="button"
                 onClick={refreshScannerCamera}
-                disabled={scanStatus === 'starting'}
+                disabled={scanStatus === 'starting' || scanStatus === 'waiting'}
                 title="Refresh camera"
                 aria-label="Refresh camera"
                 className={`absolute right-3 top-3 z-40 flex h-9 w-9 items-center justify-center rounded-full border shadow-sm transition active:scale-95 disabled:opacity-60 ${
@@ -1755,7 +1781,7 @@ export default function CommuterView({ mapRef }) {
                     <Camera size={28} className={darkMode ? 'text-gray-400' : 'text-gray-400'} />
                   </div>
                   <p className={`text-xs font-bold ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                    {scanStatus === 'starting' ? 'Starting camera…' : 'Camera idle'}
+                    {scanStatus === 'starting' ? 'Starting camera…' : scanStatus === 'waiting' ? 'Waiting for camera access' : 'Camera idle'}
                   </p>
                 </div>
               )}
@@ -1775,6 +1801,7 @@ export default function CommuterView({ mapRef }) {
             {cameras.length > 1 && (
               <div className="mt-2 flex justify-center">
                 <select
+                  aria-label="Scanner camera"
                   value={selectedCameraId || ''}
                   onChange={(e) => setSelectedCameraId(e.target.value)}
                   className={`text-[11px] font-bold rounded-xl px-3 py-2 border outline-none cursor-pointer ${
@@ -1783,14 +1810,16 @@ export default function CommuterView({ mapRef }) {
                       : 'bg-gray-50 border-gray-200 text-gray-700'
                   }`}
                 >
+                  <option value="">Automatic camera</option>
                   {cameras.map((cam, i) => (
-                    <option key={cam.id} value={cam.id}>
+                    <option key={cam.deviceId} value={cam.deviceId}>
                       {cam.label || `Camera ${i + 1}`}
                     </option>
                   ))}
                 </select>
               </div>
             )}
+            {cameraError && <p role="status" className="text-xs font-bold text-red-500 mt-1.5 text-center">{cameraError}</p>}
             {scanError && <p className="text-xs font-bold text-red-500 mt-1.5 text-center">⚠ {scanError}</p>}
           </div>
 
@@ -1802,7 +1831,10 @@ export default function CommuterView({ mapRef }) {
               placeholder={t('commuter-body-scan-placeholder')}
               className="!pr-24"
               value={scanInput}
-              onChange={(e) => setScanInput(e.target.value)}
+              onChange={(e) => {
+                scanInputEditedRef.current = true;
+                setScanInput(e.target.value);
+              }}
             />
             <button
               type="button"
@@ -1846,8 +1878,6 @@ export default function CommuterView({ mapRef }) {
                     { icon: <CarFront size={14} />, label: 'Plate Number', value: scanResult.plateNumber || '--' },
                     { icon: <Users2 size={14} />, label: 'TODA', value: scanResult.todaName || '--' },
                     { icon: <Hash size={14} />, label: 'LGU Reference', value: scanResult.lguReferenceNo || '--' },
-                    { icon: <FileText size={14} />, label: 'License', value: scanResult.driver.licenseNumber || '--' },
-                    { icon: <Phone size={14} />, label: 'Contact', value: scanResult.driver.contactNumber || '--' },
                   ].map(({ icon, label, value }) => (
                     <div key={label} className="flex items-center gap-3 py-2.5">
                       <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
@@ -1891,11 +1921,11 @@ export default function CommuterView({ mapRef }) {
                       setSelectedTricycle({
                         plateNumber: scanResult.plateNumber,
                         fullName: scanResult.driver.fullName,
-                        contactNumber: scanResult.driver.contactNumber,
                         tricycleId: scanResult.tricycleId,
+                        driverId: scanResult.driver.id,
+                        bodyNumber: scanResult.bodyNumber,
                         todaName: scanResult.todaName,
                         lguReferenceNo: scanResult.lguReferenceNo,
-                        licenseNumber: scanResult.driver.licenseNumber,
                       });
                       setActiveTab('report');
                     }}
@@ -2121,7 +2151,6 @@ export default function CommuterView({ mapRef }) {
                                     <p className="text-base font-black text-gray-900 mb-2">{driver.plateNumber}</p>
                                     <div className="space-y-1">
                                       <p className="text-xs"><span className="text-[9px] font-black uppercase tracking-wider text-gray-400">Driver:</span> <span className="font-semibold text-gray-700">{driver.fullName}</span></p>
-                                      <p className="text-xs"><span className="text-[9px] font-black uppercase tracking-wider text-gray-400">Contact:</span> <span className="font-semibold text-gray-700">{driver.contactNumber || '--'}</span></p>
                                       <p className="text-xs"><span className="text-[9px] font-black uppercase tracking-wider text-gray-400">Make/Model:</span> <span className="font-semibold text-gray-700">{driver.makeModel || '--'}</span></p>
                                     </div>
                                   </div>
@@ -2491,6 +2520,7 @@ export default function CommuterView({ mapRef }) {
                 {t('commuter-back')}
               </button>
               <h2 className="text-2xl font-black text-gray-900 mb-2 tracking-tight">{t('commuter-support')}</h2>
+              <SupportCases />
               <p className={`text-sm font-bold mb-6 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>{t('commuter-emergency-hotlines')}</p>
 
               <div className="space-y-3">
@@ -2676,6 +2706,18 @@ export default function CommuterView({ mapRef }) {
               {/* Action Buttons */}
               {isEditingProfile && (
                 <div className="v-anim v-anim--4 mb-8">
+                  {emailChanged && (
+                    <label className="mb-3 block text-sm font-semibold">
+                      {t('commuter-email-current-password')}
+                      <input
+                        type="password"
+                        autoComplete="current-password"
+                        value={emailPassword}
+                        onChange={(event) => setEmailPassword(event.target.value)}
+                        className="mt-1 block min-h-11 w-full rounded-lg border border-slate-400 bg-transparent px-3"
+                      />
+                    </label>
+                  )}
                   <div className="flex gap-3">
                     <button
                       type="button"
@@ -2687,7 +2729,7 @@ export default function CommuterView({ mapRef }) {
                     <button
                       type="button"
                       onClick={handleSaveProfile}
-                      disabled={profileSaving}
+                      disabled={profileSaving || (emailChanged && !emailPassword)}
                       className="flex-1 flex items-center justify-center gap-2 bg-emerald-500 text-white py-4 rounded-2xl font-bold text-sm transition-colors hover:bg-emerald-600 disabled:opacity-60 btn-press"
                     >
                       {profileSaving ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />}
@@ -2705,13 +2747,25 @@ export default function CommuterView({ mapRef }) {
                 </div>
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-[11px] font-black text-gray-400 uppercase tracking-wider mb-2 pl-1">{t('commuter-new-password')}</label>
+                    <label className="block text-sm font-semibold">
+                      {t('commuter-current-password')}
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        value={passwordForm.currentPassword}
+                        onChange={(event) => setPasswordForm((value) => ({ ...value, currentPassword: event.target.value }))}
+                        className="mt-1 block min-h-11 w-full rounded-lg border border-slate-400 bg-transparent px-3"
+                      />
+                    </label>
+                    <label htmlFor="profile-new-password" className="mt-4 block text-[11px] font-black text-gray-400 uppercase tracking-wider mb-2 pl-1">{t('commuter-new-password')}</label>
                     <div className={`relative h-14 rounded-2xl flex items-center justify-center overflow-hidden border transition-colors ${darkMode ? 'bg-slate-800 border-slate-600 focus-within:border-blue-500' : 'bg-white border-gray-300 focus-within:border-blue-500'}`}>
                       <div className={`absolute top-2.5 left-3.5 ${darkMode ? 'text-slate-400' : 'text-gray-500'}`}>
                         <Lock size={15} strokeWidth={2.5} />
                       </div>
                       <input
+                        id="profile-new-password"
                         type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
                         placeholder={t('commuter-min-chars')}
                         value={passwordForm.newPassword}
                         onChange={(e) => setPasswordForm(f => ({ ...f, newPassword: e.target.value }))}
@@ -2724,13 +2778,15 @@ export default function CommuterView({ mapRef }) {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-black text-gray-400 uppercase tracking-wider mb-2 pl-1">{t('commuter-confirm-password')}</label>
+                    <label htmlFor="profile-confirm-password" className="block text-[11px] font-black text-gray-400 uppercase tracking-wider mb-2 pl-1">{t('commuter-confirm-password')}</label>
                     <div className={`relative h-14 rounded-2xl flex items-center justify-center overflow-hidden border transition-colors ${darkMode ? 'bg-slate-800 border-slate-600 focus-within:border-blue-500' : 'bg-white border-gray-300 focus-within:border-blue-500'}`}>
                       <div className={`absolute top-2.5 left-3.5 ${darkMode ? 'text-slate-400' : 'text-gray-500'}`}>
                         <Lock size={15} strokeWidth={2.5} />
                       </div>
                       <input
+                        id="profile-confirm-password"
                         type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
                         placeholder={t('commuter-confirm-password')}
                         value={passwordForm.confirmPassword}
                         onChange={(e) => setPasswordForm(f => ({ ...f, confirmPassword: e.target.value }))}
@@ -2742,7 +2798,7 @@ export default function CommuterView({ mapRef }) {
                   <button
                     type="button"
                     onClick={handleChangePassword}
-                    disabled={passwordSaving || !passwordForm.newPassword}
+                    disabled={passwordSaving || !passwordForm.currentPassword || !passwordForm.newPassword || !passwordForm.confirmPassword}
                     className={`w-full flex items-center justify-center gap-2 py-4 rounded-2xl font-bold text-sm transition-colors btn-press disabled:opacity-60 ${darkMode ? 'bg-red-500/10 text-red-400 hover:bg-red-500/20' : 'bg-red-50 text-red-600 hover:bg-red-100'}`}
                   >
                     {passwordSaving ? (

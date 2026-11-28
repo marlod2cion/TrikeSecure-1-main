@@ -29,7 +29,8 @@ export function AppProvider({ children }) {
   const [userPickup, setUserPickup] = useState(null);      // { lat, lng, label, fromGps? }
   const [destination, setDestination] = useState('');      // free-text going-to label
   const [destinationPin, setDestinationPin] = useState(null); // { lat, lng, label } from map tap
-  const [liveLocation, setLiveLocation] = useState(null);  // { lat, lng, accuracy } from watchPosition
+  const [bookingRoute, setBookingRoute] = useState(null);
+  const [liveLocation, setLiveLocation] = useState(null);  // { lat, lng, accuracy, timestamp } from watchPosition
   const [isMapMoving, setIsMapMoving] = useState(false);
   const [pendingRides, setPendingRides] = useState([]);
   const [activeDriverRides, setActiveDriverRides] = useState([]);
@@ -201,7 +202,7 @@ export function AppProvider({ children }) {
   }, [lang, dynamicDict]);
 
   return (
-    <AppContext.Provider value={{ lang, darkMode, setDarkMode, view, setView, currentUser, setCurrentUser, toggleDarkMode, resetThemeForLogout, toggleLanguage, t, pinTarget, setPinTarget, userPickup, setUserPickup, destination, setDestination, destinationPin, setDestinationPin, dynamicDict, setDynamicDict, liveLocation, setLiveLocation, isMapMoving, setIsMapMoving, pendingRides, setPendingRides, activeDriverRide, setActiveDriverRide, activeDriverRides, setActiveDriverRides, activeCommuterRide, setActiveCommuterRide }}>
+    <AppContext.Provider value={{ lang, darkMode, setDarkMode, view, setView, currentUser, setCurrentUser, toggleDarkMode, resetThemeForLogout, toggleLanguage, t, pinTarget, setPinTarget, userPickup, setUserPickup, destination, setDestination, destinationPin, setDestinationPin, bookingRoute, setBookingRoute, dynamicDict, setDynamicDict, liveLocation, setLiveLocation, isMapMoving, setIsMapMoving, pendingRides, setPendingRides, activeDriverRide, setActiveDriverRide, activeDriverRides, setActiveDriverRides, activeCommuterRide, setActiveCommuterRide }}>
       {children}
     </AppContext.Provider>
   );

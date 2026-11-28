@@ -110,6 +110,7 @@ Use [server/.env.example](server/.env.example) as the backend configuration temp
 | `PORT` | API port; defaults to 5000 in development and 3000 in production. Hosting platforms can supply it. |
 | `NODE_ENV` | `development` locally or `production` when deployed. |
 | `CLIENT_ORIGIN` | Comma-separated allowed frontend origins. Include the protocol and port where applicable. |
+| `TRUST_PROXY` | Number of trusted reverse proxy hops. Defaults to `0` for direct access. |
 | `SESSION_SECRET` | Unique session-signing secret; production requires at least 32 characters. |
 | `SESSION_COOKIE_SECURE` | `false` for local HTTP; `true` for production HTTPS. |
 | `BCRYPT_SALT_ROUNDS` | Password hashing cost, from 10 to 15; defaults to 12. |
@@ -142,7 +143,8 @@ Authentication uses a session cookie stored in MySQL. Frontend API requests incl
 | `/api/profile` | Profile details and password updates. |
 | `/api/fare`, `/api/fuel/prices` | Fare configuration/history and fuel-price snapshots. |
 | `/api/geocode/search`, `/api/geocode/reverse`, `/api/route` | Location lookup and route proxies. |
-| `/api/support/contact` | Support submissions; the current implementation logs messages on the server. |
+| `/api/support/contact`, `/api/support/cases` | Submit a support request and view your recent cases by reference and status. |
+| `/api/admin/support/cases`, `/api/admin/map-services` | LGU case queue and map provider activity. |
 | `/api/health` | HTTP server health response. |
 
 See [server/routes](server/routes) and [server/index.js](server/index.js) for methods, request fields, and access checks.
@@ -160,6 +162,16 @@ The frontend build is written to `client/dist`. `npm run preview --prefix client
 The [quality workflow](.github/workflows/quality.yml) creates a disposable MySQL database and synthetic accounts, then runs lint, the production build, API regression tests, and Selenium browser tests. Production deployment requires the same checks to pass. For local integration and browser tests, use a disposable database seeded with `npm run seed:hostinger-demo` and point `QA_ACCOUNTS_FILE` at the generated synthetic account file. Run `npm run test:e2e --prefix client` after building with `VITE_API_URL=/api`. Selenium runs Chrome headlessly and uses [Selenium Manager](https://www.selenium.dev/documentation/selenium_manager/) to find or download ChromeDriver. Set `CHROME_PATH` or `CHROMEDRIVER_PATH` to use a specific local executable.
 
 Map tiles, Geoapify search, OSRM routing, and fuel-price retrieval require external network access. Ride updates use polling, and driver location depends on browser location permission. Document downloads require authorization. Back up the private document directory alongside the database and test restoring both in staging.
+
+Location search and route requests require an active session. Production rate limits apply to map calls, support case submissions, driver searches, and account changes. Changing the sign-in email or password requires the current password and signs out other sessions. Users with an older session will sign in again after this update.
+
+Location search prioritizes Nasugbu and shows verified local landmarks while Geoapify is unavailable. Riders can also choose a pickup or destination on the map. Search accepts 2–160 characters and a result limit of 1–10. A successful empty search returns an empty feature collection. Provider failures return `GEOCODING_UNAVAILABLE` with a 5xx status. Reverse geocoding can fall back to coordinate labels in the app, and the route API accepts up to 16 valid waypoints.
+
+The route API returns geometry, route type, and distance in meters. It returns estimated travel time in seconds for road routes and `null` for the straight-line fallback. Commuter booking uses `POST /api/rides/quote` to preview the server-calculated fare. A quote is valid for five minutes and applies to the commuter and the selected pickup and dropoff coordinates. Fare rules continue to use straight-line distance.
+
+The commuter and LGU live ride screens show the time of the driver's last GPS fix. A fix is marked stale at 30 seconds and its coordinates are hidden at two minutes. The server keeps one fix per driver and deletes it when their last active ride completes.
+
+Commuters and drivers can create a case under **Account → Support** and use its reference to check the status. LGU staff can find and resolve cases under **Support Operations**. The same screen shows Geoapify and OSRM request counts and the last request outcome and timing for the current server process. Provider metrics contain outcomes and timings and reset when that process restarts.
 
 ## Hostinger deployment and demo data
 

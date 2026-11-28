@@ -91,12 +91,23 @@ export async function getDriverByQr(qrValue) {
   return apiFetch(`/scan/qr/${encoded}`);
 }
 
-export async function bookRide(pickup, dropoff, pickupLat = null, pickupLng = null, dropoffLat = null, dropoffLng = null) {
+export async function getRideQuote(points, signal) {
+  const response = await fetch(`${API_URL}/rides/quote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(points),
+    signal,
+  });
+  return { data: await parseResponse(response), status: response.status };
+}
+
+export async function bookRide(pickup, dropoff, pickupLat = null, pickupLng = null, dropoffLat = null, dropoffLng = null, quoteToken) {
   const res = await fetch(`${API_URL}/rides/request`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ pickup, dropoff, pickupLat, pickupLng, dropoffLat, dropoffLng }),
+    body: JSON.stringify({ pickup, dropoff, pickupLat, pickupLng, dropoffLat, dropoffLng, quoteToken }),
   });
   return parseResponse(res);
 }
@@ -341,12 +352,12 @@ export async function updateProfile(payload) {
   return parseResponse(res);
 }
 
-export async function updatePassword(newPassword) {
+export async function updatePassword(payload) {
   const res = await fetch(`${API_URL}/profile/password`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ newPassword }),
+    body: JSON.stringify(payload),
   });
   return parseResponse(res);
 }
@@ -364,13 +375,29 @@ export async function getSOSHistory(limit = 20, offset = 0) {
 }
 
 export async function contactSupport(payload) {
-  const res = await fetch(`${API_URL}/support/contact`, {
+  return apiFetch('/support/contact', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
     body: JSON.stringify(payload),
   });
-  return parseResponse(res);
+}
+
+export function getSupportCases(signal) {
+  return apiFetch('/support/cases', { signal });
+}
+
+export function getAdminSupportCases({ status, reference, signal }) {
+  const params = new URLSearchParams({ status });
+  if (reference) params.set('reference', reference);
+  return apiFetch('/admin/support/cases?' + params, { signal });
+}
+
+export function resolveSupportCase(reference) {
+  return apiFetch('/admin/support/cases/' + encodeURIComponent(reference) + '/resolve', { method: 'PATCH' });
+}
+
+export function getMapProviderStatus(signal) {
+  return apiFetch('/admin/map-services', { signal });
 }
 export async function submitRating(payload) {
   const res = await fetch(`${API_URL}/ratings`, {

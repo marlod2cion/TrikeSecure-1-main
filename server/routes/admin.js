@@ -2,9 +2,14 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');
 const { requireAuth, requireRole } = require('../auth/sessionAuth');
-const ridesRouter = require('./rides');
+const { DRIVER_LOCATION_ACTIVE_STATUSES, describeDriverLocation } = require('../services/driverLocation');
+const { mapProviderMetrics } = require('../services/mapProviderMetrics');
+const { adminRouter: supportRoutes } = require('./support');
 
 router.use(requireAuth, requireRole('admin'));
+
+router.get('/map-services', (_req, res) => res.json(mapProviderMetrics.snapshot()));
+router.use('/support', supportRoutes);
 
 function parsePositiveInt(value) {
   const parsed = Number(value);
@@ -575,6 +580,7 @@ router.patch('/franchises/:id/review', async (req, res) => {
 });
 
 router.get('/rides/live', async (_req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   const LIVE = ['waiting', 'accepted', 'arrived', 'in_progress'];
   const placeholders = LIVE.map(() => '?').join(', ');
   try {
@@ -595,10 +601,15 @@ router.get('/rides/live', async (_req, res) => {
           d.driver_id AS driverId,
           t.body_number AS bodyNumber,
           t.plate_number AS plateNumber,
-          td.toda_name AS todaName
+          td.toda_name AS todaName,
+          loc.observed_at_ms AS observedAtMs,
+          loc.latitude,
+          loc.longitude,
+          loc.accuracy
         FROM ride_requests r
         INNER JOIN users commuter ON commuter.user_id = r.commuter_id
         LEFT JOIN drivers d ON d.driver_id = r.assigned_driver_id
+        LEFT JOIN driver_live_locations loc ON loc.driver_id = d.driver_id
         LEFT JOIN users driver_user ON driver_user.user_id = d.user_id
         LEFT JOIN tricycles t ON t.driver_id = d.driver_id AND t.status = 'approved'
         LEFT JOIN todas td ON td.toda_id = d.toda_id
@@ -614,14 +625,16 @@ router.get('/rides/live', async (_req, res) => {
       LIVE,
     );
 
-    const driverLocations = ridesRouter.getDriverLocations();
-    const rides = rows.map(row => {
-      const loc = row.driverId ? driverLocations.get(row.driverId) : null;
+    const rides = rows.map(({ observedAtMs, latitude, longitude, accuracy, ...row }) => {
+      const driverLocation = DRIVER_LOCATION_ACTIVE_STATUSES.includes(row.status)
+        ? describeDriverLocation({ observedAtMs, latitude, longitude, accuracy })
+        : null;
       return {
         ...row,
-        driverLat: loc ? loc.lat : null,
-        driverLng: loc ? loc.lng : null,
-        driverLocationAge: loc ? Math.round((Date.now() - loc.updatedAtMs) / 1000) : null,
+        driverLocation,
+        driverLat: driverLocation?.lat ?? null,
+        driverLng: driverLocation?.lng ?? null,
+        driverLocationAge: driverLocation?.ageSeconds ?? null,
       };
     });
 
